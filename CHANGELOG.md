@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when, plus **Undo**. Every post, skip and click is a row in
   `ebay.purchases_tcdb_log`; `ebay.v_purchases_tcdb` gives each purchase's
   current status. Cancelled and refunded lines are never posted, and the
-  first run (empty log) skips anything already delivered. New:
+  first run (empty log) skips anything already delivered. **Post new
+  purchases** on the Shoebox Commands Home tab runs it on demand. New:
   `services/purchase_alerts.py`, `pipelines/notify_purchases.py`,
   `BigQueryClient.ensure_table` / `insert_rows` / `query_rows`, the
   `slack.purchases_channel` setting, and `env_secrets:` on jobs in

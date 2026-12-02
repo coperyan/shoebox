@@ -218,6 +218,7 @@ app in Slack's sidebar to see it:
 | Sync orders | `sync-orders` | the nightly sync, now |
 | Sync active listings | `sync-active-listings` | the nightly sync, now |
 | Sync watch list | `sync-watch-list` | the nightly sync, now |
+| Post new purchases | `notify-purchases` | checks eBay and posts any new purchases to `purchases_channel` now, instead of waiting up to 15 minutes ([purchase to-dos](#purchase-to-dos-tcdb)) |
 | Send offers | `send-offers` | asks for confirmation, then one interactive run: prompts in `offers_channel`, 10-minute reply window |
 
 Under each button is that job's latest execution: never run, ⏳ starting or
@@ -305,6 +306,8 @@ Cancelled and refunded lines are logged as `skipped`. On the first run, when the
 log is empty, anything eBay already shows as delivered is skipped too, so the
 backlog that reaches the channel is only what's still in the mail.
 `shoebox notify-purchases --dry-run` lists what would be posted or skipped.
+To check right away, use **Post new purchases** on the Shoebox Commands Home
+tab.
 
 **Setup:** invite the Shoebox Commands app to the channel (`/invite @Shoebox
 Commands`; it has only `chat:write`, so it can't join by itself), and set

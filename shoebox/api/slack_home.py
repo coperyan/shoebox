@@ -59,7 +59,8 @@ class HomeCommand:
 
     job: str
     label: str
-    # mrkdwn; {notify_channel} and {offers_channel} become channel links.
+    # mrkdwn; {notify_channel}, {offers_channel} and {purchases_channel}
+    # become channel links.
     description: str
     # Asked in a confirmation dialog before the job starts.
     confirm: str | None = None
@@ -90,6 +91,14 @@ HOME_COMMANDS: tuple[HomeCommand, ...] = (
         job="sync-watch-list",
         label="Sync watch list",
         description="Refreshes the watch list in BigQuery. Also runs nightly.",
+    ),
+    HomeCommand(
+        job="notify-purchases",
+        label="Post new purchases",
+        description=(
+            "Checks eBay now and posts any new purchases to {purchases_channel}. "
+            "Also runs every 15 minutes."
+        ),
     ),
     HomeCommand(
         job="send-offers",
@@ -185,6 +194,9 @@ def home_view(
     channels = {
         "notify_channel": f"<#{settings.slack.notify_channel}>",
         "offers_channel": f"<#{settings.slack.offers_channel or settings.slack.pricing_channel}>",
+        "purchases_channel": (
+            f"<#{settings.slack.purchases_channel or settings.slack.notify_channel}>"
+        ),
     }
     blocks: list[dict[str, Any]] = [
         {"type": "header", "text": {"type": "plain_text", "text": "Shoebox commands"}}
