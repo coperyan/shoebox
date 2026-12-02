@@ -48,14 +48,15 @@ buttons start Cloud Run jobs (``api/slack_home.py``).
 Run ``build_enriched_json`` per row and attach the UI's soft warnings.
 ```
 
-#### `create_app(*, settings: Settings | None=None, api_key: str | None=None, metadata_loader: Loader | None=None, gcs: Any=None, metadata_ttl_s: int=3600, clock: Clock | None=None, job_runner: Any=None, run_store: Any=None, slack_signing_secret: str | None=None, slack_client: Any=None) -> FastAPI`
+#### `create_app(*, settings: Settings | None=None, api_key: str | None=None, metadata_loader: Loader | None=None, gcs: Any=None, metadata_ttl_s: int=3600, clock: Clock | None=None, job_runner: Any=None, run_store: Any=None, slack_signing_secret: str | None=None, slack_client: Any=None, purchase_log: Any=None) -> FastAPI`
 
 ```
 Build the application. Every collaborator can be injected for tests; the
 defaults are the real settings, ``SHOEBOX_API_KEY`` from the environment,
 the BigQuery metadata loader, a lazily constructed ``GCSClient``, the
-Cloud Run job client and the run-record store built on that GCS client.
-The ``/slack`` routes exist only when a Slack signing secret is set
+Cloud Run job client, the run-record store built on that GCS client, and
+the BigQuery purchase log the Slack purchase buttons write to. The
+``/slack`` routes exist only when a Slack signing secret is set
 (``SHOEBOX_SLACK_COMMANDS_SIGNING_SECRET``), and then need a client for
 that app's bot (``SHOEBOX_SLACK_COMMANDS_BOT_TOKEN``).
 ```
@@ -103,6 +104,13 @@ gcs_factory: Callable[[], Any]
 clock: Clock = utc_now
 job_runner_factory: Callable[[], Any] | None = None
 run_store_factory: Callable[[], Any] | None = None
+purchase_log_factory: Callable[[], Any] | None = None
+```
+
+##### `property purchase_log`
+
+```
+The ``ebay.purchases_tcdb_log`` writer behind the purchase Done buttons.
 ```
 
 ---
@@ -382,6 +390,10 @@ Cloud Run job with the args deployed in deploy/jobs.yaml, then republish the
 tab. Every request must carry a valid signature from the app's signing
 secret, and only ``slack.allowed_user_ids`` see buttons or start anything --
 nobody, while that list is empty.
+
+The same app posts the eBay purchase to-dos (``notify-purchases``), so their
+"Done in TCDB" / Undo clicks arrive here too and go to
+``services/purchase_alerts.handle_click``, under the same allowlist.
 
 It is a separate app from the bot in ``utils/slack.py`` on purpose: that one
 uses Socket Mode, which delivers every click over the socket instead of to a

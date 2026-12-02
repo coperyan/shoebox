@@ -142,6 +142,9 @@ class SlackSettings(BaseModel):
     search_channel: str = ""
     # send-offers prompts. Optional; falls back to pricing_channel when unset.
     offers_channel: str = ""
+    # eBay purchase to-dos (notify-purchases), posted by the Shoebox Commands
+    # app, which must be invited to it. Optional; falls back to notify_channel.
+    purchases_channel: str = ""
     # Slack user IDs allowed to run commands in command_channel.
     # Empty list = anyone in the channel may run commands.
     # Also the only users who see buttons on the Slack Commands app's Home tab

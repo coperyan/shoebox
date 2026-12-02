@@ -368,3 +368,79 @@ def test_refresh_rereads_every_status(slack_env):
     assert runner.status_calls == JOBS
     [(_, updated)] = slack.published
     assert "⏳ Running since" in line_for(updated, "Sync orders")
+
+
+# --------------------------------------------------------------------------- purchase to-dos
+
+
+class PurchaseSlack(FakeSlack):
+    def __init__(self):
+        super().__init__()
+        self.updates: list[dict] = []
+
+    def chat_update(self, **kw):
+        self.updates.append(kw)
+
+
+class RecordingLog:
+    def __init__(self):
+        self.rows: list[dict] = []
+
+    def append(self, rows):
+        self.rows.extend(rows)
+
+
+def click_purchase(client, action_id, blocks, *, user=ME):
+    from shoebox.services.purchase_alerts import ACTIONS_BLOCK_ID
+
+    actions = next(b for b in blocks if b.get("block_id") == ACTIONS_BLOCK_ID)
+    value = actions["elements"][0]["value"]
+    payload = {
+        "type": "block_actions",
+        "user": {"id": user},
+        "container": {"type": "message", "channel_id": "C0PURCH", "message_ts": "171.0001"},
+        "message": {"ts": "171.0001", "blocks": blocks},
+        "actions": [{"action_id": action_id, "type": "button", "value": value}],
+    }
+    body = urlencode({"payload": json.dumps(payload)})
+    return _post(client, "/slack/interactions", body, "application/x-www-form-urlencoded")
+
+
+def _purchase_app(**kwargs):
+    slack, log = PurchaseSlack(), RecordingLog()
+    client = TestClient(
+        _app(
+            runner=FakeRunner(),
+            slack=slack,
+            slack_signing_secret=SECRET,
+            purchase_log=log,
+            **kwargs,
+        )
+    )
+    return client, slack, log
+
+
+def test_done_in_tcdb_click_is_logged_and_the_message_updated():
+    from shoebox.services import purchase_alerts as pa
+    from tests.test_purchase_alerts import purchase
+
+    client, slack, log = _purchase_app()
+    blocks = pa.purchase_blocks(purchase())
+
+    assert click_purchase(client, pa.DONE_ACTION_ID, blocks).status_code == 200
+
+    (row,) = log.rows
+    assert (row["event"], row["order_line_item_id"], row["slack_user"]) == ("handled", "111-1", ME)
+    (update,) = slack.updates
+    assert update["channel"] == "C0PURCH" and update["ts"] == "171.0001"
+    assert any(b.get("block_id") == pa.STATUS_BLOCK_ID for b in update["blocks"])
+
+
+def test_purchase_clicks_from_anyone_else_are_ignored():
+    from shoebox.services import purchase_alerts as pa
+    from tests.test_purchase_alerts import purchase
+
+    client, slack, log = _purchase_app()
+    response = click_purchase(client, pa.DONE_ACTION_ID, pa.purchase_blocks(purchase()), user=OTHER)
+    assert response.status_code == 200
+    assert log.rows == [] and slack.updates == []

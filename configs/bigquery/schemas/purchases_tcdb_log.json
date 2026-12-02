@@ -1,0 +1,59 @@
+[
+  {
+    "name": "event_time",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "When it happened"
+  },
+  {
+    "name": "event",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "posted | skipped | handled | reopened"
+  },
+  {
+    "name": "order_line_item_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "ItemID-TransactionID, the purchase line; joins to purchases_current"
+  },
+  {
+    "name": "order_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "item_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "title",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Listing title"
+  },
+  {
+    "name": "slack_channel",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "slack_ts",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "The purchase message's ts"
+  },
+  {
+    "name": "slack_user",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Who clicked Done / Undo"
+  },
+  {
+    "name": "detail",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Why a line was skipped"
+  }
+]

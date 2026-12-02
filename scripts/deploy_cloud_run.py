@@ -128,7 +128,16 @@ def validate_job(job: dict[str, Any]) -> None:
         raise ConfigError(
             f"{name}: `schedule` must be a 5-field cron expression or {MANUAL!r}, got {schedule!r}"
         )
+    validate_env_secrets(job)
     validate_bindings(job)
+
+
+def validate_env_secrets(entry: dict[str, Any]) -> None:
+    for key in entry.get("env_secrets") or {}:
+        if not ENV_NAME_RE.match(str(key)):
+            raise ConfigError(
+                f"{entry['name']}: env_secrets key {key!r} is not an environment variable name"
+            )
 
 
 def validate_bindings(entry: dict[str, Any]) -> None:
@@ -153,11 +162,7 @@ def validate_service(svc: dict[str, Any]) -> None:
         raise ConfigError(f"{name}: needs a `run` (the shoebox subcommand with any flags)")
     if "schedule" in svc:
         raise ConfigError(f"{name}: a service has no `schedule`; it serves requests")
-    for key in svc.get("env_secrets") or {}:
-        if not ENV_NAME_RE.match(str(key)):
-            raise ConfigError(
-                f"{name}: env_secrets key {key!r} is not an environment variable name"
-            )
+    validate_env_secrets(svc)
     validate_bindings(svc)
 
 
@@ -222,8 +227,10 @@ def secrets_for(job: dict[str, Any], defaults: dict[str, Any]) -> dict[str, str]
 
 
 def env_secrets_for(entry: dict[str, Any]) -> dict[str, str]:
-    """Environment variable -> ``secret:version`` (services only; not inherited
-    from defaults, since a job never needs the API key)."""
+    """Environment variable -> ``secret:version``. Per entry only, never
+    inherited from defaults, so a secret reaches just the job or service that
+    names it (the API key stays on the API; notify-purchases alone gets the
+    Slack Commands bot token)."""
     return {str(k): str(v) for k, v in (entry.get("env_secrets") or {}).items()}
 
 
@@ -331,7 +338,7 @@ def render_job_deploy(
     env = expand(env_for(job, defaults), **variables)
     if env:
         argv += ["--set-env-vars", gcloud_map(env)]
-    secrets = secrets_for(job, defaults)
+    secrets = {**secrets_for(job, defaults), **env_secrets_for(job)}
     if secrets:
         argv += ["--set-secrets", gcloud_map(secrets)]
     labels = setting(job, defaults, "labels") or {}

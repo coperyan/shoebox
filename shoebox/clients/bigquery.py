@@ -110,6 +110,31 @@ class BigQueryClient:
         load_job = self.client.load_table_from_uri(uri, table_id, job_config=job_config)
         load_job.result()
 
+    def ensure_table(self, *, dataset: str, table: str, schema_path: Path) -> None:
+        """Create ``dataset.table`` with the schema file's columns unless it exists."""
+        table_id = f"{self.project_id}.{dataset}.{table}"
+        self.client.create_table(
+            bigquery.Table(table_id, schema=self._load_schema(schema_path)), exists_ok=True
+        )
+
+    def insert_rows(self, *, dataset: str, table: str, rows: list[dict[str, Any]]) -> None:
+        """Stream rows into an existing table. Raises if BigQuery rejects any of them.
+
+        A streaming insert is visible to queries at once and takes a fraction
+        of a second, which is what a Slack click (3 seconds to answer) needs;
+        a load job or DML insert would not fit.
+        """
+        if not rows:
+            return
+        table_id = f"{self.project_id}.{dataset}.{table}"
+        errors = self.client.insert_rows_json(table_id, rows)
+        if errors:
+            raise RuntimeError(f"BigQuery rejected rows for {table_id}: {errors}")
+
+    def query_rows(self, sql: str) -> list[dict[str, Any]]:
+        """Run inline SQL and return its rows as dicts."""
+        return [dict(row.items()) for row in self.client.query(sql).result()]
+
     @staticmethod
     def _load_schema(schema_path: Path) -> list[bigquery.SchemaField]:
         with schema_path.open("r", encoding="utf-8") as f:

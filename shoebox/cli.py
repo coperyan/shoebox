@@ -106,6 +106,22 @@ def main() -> None:
         help="How far back to pull, 1-90 (default 90, eBay's GetOrders limit)",
     )
 
+    p_notify_purchases = sub.add_parser(
+        "notify-purchases",
+        help="Post new eBay purchases to Slack with a 'Done in TCDB' button..",
+    )
+    p_notify_purchases.add_argument(
+        "--days",
+        type=int,
+        default=90,
+        help="How far back to look, 1-90 (default 90, eBay's GetOrders limit)",
+    )
+    p_notify_purchases.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be posted or skipped; post and log nothing",
+    )
+
     # Orders
     sub.add_parser("sync-orders", help="Sync orders in GCS/BigQuery..")
 
@@ -588,6 +604,14 @@ def main() -> None:
         if not 1 <= args.days <= 90:
             raise SystemExit("--days must be between 1 and 90 (eBay's GetOrders limit)")
         sync_purchases(days=args.days)
+        return
+
+    if args.cmd == "notify-purchases":
+        from shoebox.pipelines.notify_purchases import notify_purchases
+
+        if not 1 <= args.days <= 90:
+            raise SystemExit("--days must be between 1 and 90 (eBay's GetOrders limit)")
+        notify_purchases(days=args.days, dry_run=args.dry_run)
         return
 
     if args.cmd == "sync-active-listing-details":
