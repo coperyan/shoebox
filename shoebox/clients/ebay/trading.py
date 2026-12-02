@@ -3,6 +3,8 @@ import logging
 import os
 from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,16 @@ EBAY_NS = "urn:ebay:apis:eBLBaseComponents"
 # GetMyeBaySelling containers this client knows how to page. The name is
 # interpolated into the request XML, so it is checked against this list.
 MY_EBAY_SELLING_LISTS = ("ActiveList", "ScheduledList", "SoldList", "UnsoldList")
+
+# GetOrders only reaches back 90 days: a CreateTimeFrom any older fails the
+# whole call with error 21920384 ("Orders older than 90 days cannot be
+# retrieved"). Purchase history beyond that exists only where it was saved.
+BUYER_ORDER_MAX_DAYS = 90
+# Kept off the 90-day edge so clock skew and request latency can't push the
+# window start past eBay's limit.
+_BUYER_ORDER_WINDOW_MARGIN = timedelta(minutes=15)
+# eBay's ceiling for GetOrders EntriesPerPage.
+_GET_ORDERS_MAX_PAGE_SIZE = 100
 
 
 def _xml_escape(value: str) -> str:
@@ -105,9 +117,10 @@ class TradingClient:
 
     Covers the seller workflows that have no Sell REST equivalent: listing
     sweeps with item specifics (GetItem), active/scheduled lists
-    (GetMyeBaySelling), the account's buyer-side watch list (GetMyeBayBuying),
-    ending listings (EndItem), and revising listings that were not created
-    through the Inventory API (ReviseFixedPriceItem).
+    (GetMyeBaySelling), the account's buyer-side watch list (GetMyeBayBuying)
+    and purchases (GetOrders as buyer), ending listings (EndItem), and
+    revising listings that were not created through the Inventory API
+    (ReviseFixedPriceItem).
 
     Authenticates with an Auth'n'Auth user token read from ``token_path``
     (``{"token": "..."}``). Uses xmltodict for response parsing so downstream
@@ -730,6 +743,195 @@ class TradingClient:
             compatibility_level=compatibility_level,
         )
         return [self._flatten_watched_item(item) for item in items]
+
+    # ------------------------------------------------------------------
+    # GetOrders (buyer side)
+    # ------------------------------------------------------------------
+
+    def get_purchase_orders(
+        self,
+        *,
+        days: int = BUYER_ORDER_MAX_DAYS,
+        entries_per_page: int = _GET_ORDERS_MAX_PAGE_SIZE,
+        now: datetime | None = None,
+        site_id: str = "0",  # 0 = US
+        compatibility_level: str = "1259",
+    ) -> list[dict[str, Any]]:
+        """
+        Raw ``Order`` nodes for every order this account placed as a *buyer*.
+
+        GetOrders with ``OrderRole=Buyer``, over orders created in the last
+        ``days`` days (at most 90, eBay's hard limit). Cancelled orders are
+        included; their ``OrderStatus`` says so. The nodes are xmltodict dicts
+        exactly as eBay sent them; ``get_purchases`` flattens them to one row
+        per line item.
+        """
+        if not 1 <= days <= BUYER_ORDER_MAX_DAYS:
+            raise ValueError(f"days must be between 1 and {BUYER_ORDER_MAX_DAYS}, got {days}")
+        if not 1 <= entries_per_page <= _GET_ORDERS_MAX_PAGE_SIZE:
+            raise ValueError(f"entries_per_page must be between 1 and {_GET_ORDERS_MAX_PAGE_SIZE}")
+
+        end = (now or datetime.now(UTC)).astimezone(UTC)
+        start = end - timedelta(days=days) + _BUYER_ORDER_WINDOW_MARGIN
+
+        def iso(d: datetime) -> str:
+            return d.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+        orders: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            body = f"""<?xml version="1.0" encoding="utf-8"?>
+                    <GetOrdersRequest xmlns="{EBAY_NS}">
+                    <RequesterCredentials>
+                        <eBayAuthToken>{self.token}</eBayAuthToken>
+                    </RequesterCredentials>
+                    <ErrorLanguage>en_US</ErrorLanguage>
+                    <WarningLevel>High</WarningLevel>
+                    <DetailLevel>ReturnAll</DetailLevel>
+                    <OrderRole>Buyer</OrderRole>
+                    <OrderStatus>All</OrderStatus>
+                    <CreateTimeFrom>{iso(start)}</CreateTimeFrom>
+                    <CreateTimeTo>{iso(end)}</CreateTimeTo>
+                    <Pagination>
+                        <EntriesPerPage>{entries_per_page}</EntriesPerPage>
+                        <PageNumber>{page}</PageNumber>
+                    </Pagination>
+                    </GetOrdersRequest>"""
+
+            payload = self._trading_call(
+                call_name="GetOrders",
+                body=body,
+                site_id=site_id,
+                compatibility_level=compatibility_level,
+            )
+
+            page_orders = [
+                o
+                for o in ensure_list(dig(payload, ["OrderArray", "Order"], None))
+                if isinstance(o, dict)
+            ]
+            orders.extend(page_orders)
+
+            if not page_orders or str(payload.get("HasMoreOrders", "")).lower() != "true":
+                break
+            page += 1
+
+        return orders
+
+    @staticmethod
+    def _flatten_purchase_order(order: dict[str, Any]) -> list[dict[str, Any]]:
+        """
+        One dict per line item of a buyer-side order, order fields repeated on each.
+
+        Money comes back as eBay's strings. ``shipping_cost`` and ``tax`` are
+        the line's own share (eBay splits a combined-shipping order's postage
+        across its lines), so item_price x quantity + shipping_cost + tax is
+        what that card cost. A refund (cancellation, item-not-received claim,
+        return) leaves the line prices alone and zeroes the order's total and
+        amount_paid instead; ``order_refund_amount`` is the sum of its
+        succeeded refunds. Delivery and ship times prefer the line's own
+        values and fall back to the order's.
+        """
+        total, currency = _money_to_parts(order.get("Total"))
+        subtotal, _ = _money_to_parts(order.get("Subtotal"))
+        amount_paid, _ = _money_to_parts(order.get("AmountPaid"))
+        order_shipping, _ = _money_to_parts(
+            dig(order, ["ShippingServiceSelected", "ShippingServiceCost"], None)
+        )
+        order_delivered = dig(
+            order, ["ShippingServiceSelected", "ShippingPackageInfo", "ActualDeliveryTime"]
+        )
+        refunded = Decimal("0")
+        for refund in ensure_list(dig(order, ["MonetaryDetails", "Refunds", "Refund"], None)):
+            if not isinstance(refund, dict) or refund.get("RefundStatus") != "Succeeded":
+                continue
+            amount, _ = _money_to_parts(refund.get("RefundAmount"))
+            try:
+                refunded += abs(Decimal(amount or "0"))
+            except InvalidOperation:
+                logger.warning(
+                    "Unparseable refund amount %r on order %s", amount, order.get("OrderID")
+                )
+
+        rows: list[dict[str, Any]] = []
+        for txn in ensure_list(dig(order, ["TransactionArray", "Transaction"], None)):
+            if not isinstance(txn, dict):
+                continue
+            item_id = dig(txn, ["Item", "ItemID"])
+            price, line_currency = _money_to_parts(txn.get("TransactionPrice"))
+            shipping, _ = _money_to_parts(txn.get("ActualShippingCost"))
+            tax, _ = _money_to_parts(dig(txn, ["Taxes", "TotalTaxAmount"], None))
+            package = dig(txn, ["ShippingServiceSelected", "ShippingPackageInfo"], {}) or {}
+            tracking = [
+                t
+                for t in ensure_list(dig(txn, ["ShippingDetails", "ShipmentTrackingDetails"], None))
+                if isinstance(t, dict) and t.get("ShipmentTrackingNumber")
+            ]
+            carriers = [t["ShippingCarrierUsed"] for t in tracking if t.get("ShippingCarrierUsed")]
+            rows.append(
+                {
+                    "order_id": order.get("OrderID"),
+                    "order_line_item_id": txn.get("OrderLineItemID"),
+                    "item_id": item_id,
+                    "transaction_id": txn.get("TransactionID"),
+                    "title": dig(txn, ["Item", "Title"]),
+                    "variation_title": dig(txn, ["Variation", "VariationTitle"]),
+                    "seller": order.get("SellerUserID"),
+                    "order_status": order.get("OrderStatus"),
+                    "cancel_status": order.get("CancelStatus"),
+                    "checkout_status": dig(order, ["CheckoutStatus", "Status"]),
+                    "payment_method": dig(order, ["CheckoutStatus", "PaymentMethod"]),
+                    "quantity": txn.get("QuantityPurchased"),
+                    "item_price": price,
+                    "shipping_cost": shipping,
+                    "tax": tax,
+                    "currency": line_currency or currency,
+                    "order_subtotal": subtotal,
+                    "order_shipping_cost": order_shipping,
+                    "order_total": total,
+                    "amount_paid": amount_paid,
+                    "order_refund_amount": str(refunded),
+                    "shipping_service": dig(order, ["ShippingServiceSelected", "ShippingService"]),
+                    "tracking_number": ", ".join(t["ShipmentTrackingNumber"] for t in tracking)
+                    or None,
+                    "shipping_carrier": ", ".join(carriers) or None,
+                    "inquiry_status": dig(txn, ["Status", "InquiryStatus"]),
+                    "return_status": dig(txn, ["Status", "ReturnStatus"]),
+                    "purchased_time": txn.get("CreatedDate") or order.get("CreatedTime"),
+                    "paid_time": order.get("PaidTime"),
+                    "shipped_time": txn.get("ShippedTime") or order.get("ShippedTime"),
+                    "estimated_delivery_min": package.get("EstimatedDeliveryTimeMin"),
+                    "estimated_delivery_max": package.get("EstimatedDeliveryTimeMax"),
+                    "delivered_time": package.get("ActualDeliveryTime") or order_delivered,
+                    "view_item_url": f"https://www.ebay.com/itm/{item_id}" if item_id else None,
+                }
+            )
+        return rows
+
+    def get_purchases(
+        self,
+        *,
+        days: int = BUYER_ORDER_MAX_DAYS,
+        now: datetime | None = None,
+        site_id: str = "0",  # 0 = US
+        compatibility_level: str = "1259",
+    ) -> list[dict[str, Any]]:
+        """
+        Every card this account bought in the last ``days`` days (max 90), one dict per line item.
+
+        Each row carries the line (item, title, price, quantity, its share of
+        shipping and tax, tracking, delivery) and its order (order id, seller,
+        status, totals). Values are eBay's strings, unconverted, apart from
+        ``order_refund_amount`` (summed here). The buyer's own address, email
+        and phone are left out.
+        """
+        orders = self.get_purchase_orders(
+            days=days,
+            now=now,
+            site_id=site_id,
+            compatibility_level=compatibility_level,
+        )
+        return [row for order in orders for row in self._flatten_purchase_order(order)]
 
     def end_listing(
         self,

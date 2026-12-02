@@ -24,7 +24,7 @@ deploy/searches-cloudbuild.yaml  Cloud Build: validate searches.yaml -> copy it 
 
 | Workload | Host | Why |
 |---|---|---|
-| `sync-orders`, `sync-active-listings`, `sync-active-listing-details`, `sync-watch-list`, `end-oos-listings` | **Cloud Run job** | API → JSONL → GCS → BigQuery. No browser, no local input, no state between runs |
+| `sync-orders`, `sync-active-listings`, `sync-active-listing-details`, `sync-watch-list`, `sync-purchases`, `end-oos-listings` | **Cloud Run job** | API → JSONL → GCS → BigQuery. No browser, no local input, no state between runs |
 | `watch-searches` | **Cloud Run job** | Seen-caches, run state and lock live in GCS (`paths.searches_state_uri`); `searches.yaml` is deployed to GCS on every push to the searches repo. See [Saved searches](#saved-searches-watch-searches) |
 | `send-offers` | **Cloud Run job** | eBay Negotiation/Trading API + Slack only. Interactive replies arrive over Socket Mode, an outbound connection that works from a container. See [send-offers](#send-offers) |
 | `shoebox-api` (`shoebox api`) | **Cloud Run service** | The iOS app's backend: BigQuery metadata, enrichment, queue + photo writes to GCS. HTTP, so a service rather than a job. See [Services](#services) and [api.md](/guides/api) |
@@ -123,6 +123,7 @@ why it failed: `gcloud run jobs execute sync-orders --region us-central1 --wait`
 | `sync-active-listing-details` | 03:30 daily | `shoebox sync-active-listing-details` (1h, 2Gi) | `sync-active-listing-details` |
 | `sync-orders` | 04:00 daily | `shoebox sync-orders` | `sync-orders` |
 | `sync-watch-list` | 04:30 daily | `shoebox sync-watch-list` | `sync-watch-list` |
+| `sync-purchases` | 04:45 daily | `shoebox sync-purchases` (10m, 512Mi) | — (cloud only) |
 | `end-oos-listings` | 05:00 daily | `shoebox end-oos-listings` | `end_oos_listings` |
 | `watch-searches` | every 5 minutes (**paused** until [cutover](#cutover)) | `shoebox watch-searches` (15m timeout) | `watch-searches` |
 | `send-offers` | every 15 minutes, 08:00–21:45 (**paused**; run it from the [Slack Home tab](#slack-home-tab-buttons)) | `shoebox send-offers --timeout-s 600` (14m timeout, 512Mi) | — (was run by hand) |

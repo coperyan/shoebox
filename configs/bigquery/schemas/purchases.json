@@ -1,0 +1,193 @@
+[
+  {
+    "name": "order_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "eBay order id (e.g. 04-15447-30296)"
+  },
+  {
+    "name": "order_line_item_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "ItemID-TransactionID; one per purchased line, the dedup key"
+  },
+  {
+    "name": "item_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Listing item id"
+  },
+  {
+    "name": "transaction_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "title",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Listing title at purchase"
+  },
+  {
+    "name": "variation_title",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Set for multi-variation listings"
+  },
+  {
+    "name": "seller",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Seller user id"
+  },
+  {
+    "name": "order_status",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Completed, Cancelled, ..."
+  },
+  {
+    "name": "cancel_status",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "checkout_status",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "payment_method",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "quantity",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "item_price",
+    "type": "NUMERIC",
+    "mode": "NULLABLE",
+    "description": "Per-unit price"
+  },
+  {
+    "name": "shipping_cost",
+    "type": "NUMERIC",
+    "mode": "NULLABLE",
+    "description": "This line's share of the order's shipping"
+  },
+  {
+    "name": "tax",
+    "type": "NUMERIC",
+    "mode": "NULLABLE",
+    "description": "Sales tax on this line"
+  },
+  {
+    "name": "line_total",
+    "type": "NUMERIC",
+    "mode": "NULLABLE",
+    "description": "item_price x quantity + shipping_cost + tax, before refunds"
+  },
+  {
+    "name": "currency",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "order_subtotal",
+    "type": "NUMERIC",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "order_shipping_cost",
+    "type": "NUMERIC",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "order_total",
+    "type": "NUMERIC",
+    "mode": "NULLABLE",
+    "description": "Zeroed by eBay when the order is refunded"
+  },
+  {
+    "name": "amount_paid",
+    "type": "NUMERIC",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "order_refund_amount",
+    "type": "NUMERIC",
+    "mode": "NULLABLE",
+    "description": "Sum of succeeded refunds on the order"
+  },
+  {
+    "name": "shipping_service",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "tracking_number",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Comma-separated when there are several"
+  },
+  {
+    "name": "shipping_carrier",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "inquiry_status",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Item-not-received inquiry state, e.g. TrackInquiryClosedWithRefund"
+  },
+  {
+    "name": "return_status",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "purchased_time",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "paid_time",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "shipped_time",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "estimated_delivery_min",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "estimated_delivery_max",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "delivered_time",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "view_item_url",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "file_date",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "When the snapshot was taken"
+  }
+]
