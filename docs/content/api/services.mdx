@@ -6,6 +6,7 @@ Long-running components and multi-step listing workflows: ListingService, listin
 - [`shoebox.services.listing_runs`](#shoeboxserviceslisting_runs)
 - [`shoebox.services.listings`](#shoeboxserviceslistings)
 - [`shoebox.services.orders_awaiting_shipment`](#shoeboxservicesorders_awaiting_shipment)
+- [`shoebox.services.purchase_alerts`](#shoeboxservicespurchase_alerts)
 - [`shoebox.services.slack_bot_service`](#shoeboxservicesslack_bot_service)
 
 ### `shoebox.services.listing_pictures`
@@ -268,6 +269,138 @@ Yield (group_label, rows) per extra-variation group of one listing.
 Listings that only vary by Card yield a single (None, all rows) so the
 existing single-table behavior is unchanged. Rows without a group in a
 listing that has them are collected under "(other)".
+```
+
+---
+
+### `shoebox.services.purchase_alerts`
+
+[Source](https://github.com/coperyan/shoebox/blob/main/shoebox/services/purchase_alerts.py)
+
+Slack to-dos for eBay purchases, ticked off once each is handled in TCDB.
+
+```
+``notify-purchases`` (a Cloud Run job every 15 minutes) reads the account's
+buyer-side orders straight from eBay (Trading ``GetOrders``), posts one message
+per purchased line it has never seen to ``slack.purchases_channel``, and logs
+it in ``ebay.purchases_tcdb_log``. Each message has a "Done in TCDB" button.
+The click lands on shoebox-api's ``/slack/interactions`` (api/slack_home.py),
+which appends a ``handled`` row to the same log and rewrites the message to
+say who handled it and when, with an Undo button for a mis-click.
+
+The log is append-only, one row per event:
+
+- ``posted``   -- the message went out (channel + ts recorded)
+- ``skipped``  -- never posted: cancelled, refunded, or already delivered on
+  the very first run (the backlog cut-off)
+- ``handled``  -- the Done button was clicked (by ``slack_user``)
+- ``reopened`` -- Undo was clicked
+
+A line with *any* row is never posted again; its current state is its latest
+row (``configs/bigquery/views/v_purchases_tcdb.sql``).
+
+The messages are posted with the Shoebox Commands app's bot token, not the
+Socket Mode bot's, because only the Commands app sends clicks to the API.
+```
+
+#### `log_row(event: str, ref: dict[str, Any], *, at: datetime, channel: str | None=None, ts: str | None=None, user: str | None=None, detail: str | None=None) -> dict[str, Any]`
+
+```
+One ``purchases_tcdb_log`` row. ``ref`` is a purchase or a button's ref
+(both carry order_line_item_id, order_id, item_id and title).
+```
+
+#### `class PurchaseLog`
+
+```
+``ebay.purchases_tcdb_log`` in BigQuery: what has been posted and handled.
+```
+
+#### `class AlertPlan`
+
+**Fields**
+
+```
+post: list[dict[str, Any]] = field(default_factory=list)
+skip: list[tuple[dict[str, Any], str]] = field(default_factory=list)
+```
+
+#### `plan_alerts(purchases: Iterable[dict[str, Any]], seen: set[str], *, first_run: bool=False) -> AlertPlan`
+
+```
+Split purchases the log has never seen into ones to post and ones to skip.
+
+Purchases come from ``TradingClient.get_purchases`` (one dict per line
+item). Cancelled and refunded lines are skipped: there is nothing to put in
+TCDB. On the first run (an empty log) anything eBay already shows as
+delivered is skipped too, so only cards still in the mail make it into the
+channel. Posts go out oldest first, so the channel reads in buying order.
+```
+
+#### `slack_date(value: Any) -> str`
+
+```
+eBay ISO time -> a date Slack shows in the viewer's timezone.
+```
+
+#### `price_line(p: dict[str, Any]) -> str`
+
+```
+``$28.78 paid · $25.00 card + $1.25 shipping + $2.53 tax`` (what the card cost).
+```
+
+#### `tcdb_search_url(title: str) -> str | None`
+
+```
+A TCDB advanced search on the title's year and card number, or None when
+the title has neither. The player name is left out: seller titles put it
+on either side of the number, and a wrong name finds nothing.
+```
+
+#### `button_ref(p: dict[str, Any]) -> str`
+
+```
+The Done/Undo button value: enough to write a log row without a lookup.
+```
+
+#### `purchase_text(p: dict[str, Any]) -> str`
+
+```
+Notification fallback text (also what a screen reader gets).
+```
+
+#### `purchase_blocks(p: dict[str, Any], *, picture_url: str | None=None) -> list[dict[str, Any]]`
+
+```
+The message for one purchased line: title link, cost, seller, date, buttons.
+```
+
+#### `handled_blocks(blocks: list[dict[str, Any]], *, value: str, user_id: str, at: datetime) -> list[dict[str, Any]]`
+
+```
+The message after Done: the button becomes Undo, with who and when.
+```
+
+#### `reopened_blocks(blocks: list[dict[str, Any]], *, value: str) -> list[dict[str, Any]]`
+
+```
+The message after Undo: back to a Done button, status line gone.
+```
+
+#### `handle_click(*, action: dict[str, Any], payload: dict[str, Any], user_id: str, log: Any, slack: Any, clock: Callable[[], datetime]=utc_now) -> None`
+
+```
+Record a Done/Undo click, then rewrite the message to match.
+
+The log row is written first: if BigQuery refuses it, the message is left
+as it was and only the clicker is told (an ephemeral message), so the
+channel never shows a purchase as handled that the log doesn't have.
+```
+
+#### `commands_bot_client() -> Any`
+
+```
+A WebClient for the Shoebox Commands app (its clicks reach shoebox-api).
 ```
 
 ---

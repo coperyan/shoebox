@@ -352,6 +352,22 @@ and phone are never stored.
 |---|---|
 | `--days N` | How far back to pull, 1–90 (default 90) |
 
+### `notify-purchases`
+Posts each new eBay purchase to `slack.purchases_channel` with a **✅ Done in
+TCDB** button, and logs every post and click in `ebay.purchases_tcdb_log`
+(view: `ebay.v_purchases_tcdb`). It runs every 15 minutes in the cloud. A
+purchase is never posted twice. Cancelled and refunded ones are skipped, and so
+is anything already delivered on the first run. See
+[slack.md](/guides/slack#purchase-to-dos-tcdb).
+
+| Flag | Effect |
+|---|---|
+| `--days N` | How far back to look, 1–90 (default 90) |
+| `--dry-run` | Say what would be posted or skipped; post and log nothing |
+
+Posting needs the Shoebox Commands bot token in
+`SHOEBOX_SLACK_COMMANDS_BOT_TOKEN`; a dry run doesn't.
+
 ### `sync-active-listing-details`
 Fetches full `GetItem` detail (item specifics, pictures, condition) for every
 active non-variation listing into `ebay.active_listing_details`. One Trading

@@ -219,6 +219,21 @@ class TestRenderJobDeploy:
         )
         assert flag(argv, "--labels") == "app=shoebox"
 
+    def test_job_env_secrets_join_the_file_mounts(self):
+        job = {**JOB, "env_secrets": {"SLACK_TOKEN": "slack-token:latest"}}
+        assert flag(self.render(job), "--set-secrets") == (
+            "/secrets/app/app.yaml=shoebox-app-yaml:latest,"
+            "/secrets/ebay-rest/ebay_rest.json=shoebox-ebay-rest:latest,"
+            "SLACK_TOKEN=slack-token:latest"
+        )
+
+    def test_env_secrets_are_not_inherited_from_defaults(self):
+        defaults = {**DEFAULTS, "env_secrets": {"SHOEBOX_API_KEY": "shoebox-api-key:latest"}}
+        argv = deploy.render_job_deploy(
+            JOB, defaults, project=PROJECT, image=None, gcloud=GCLOUD
+        ).argv
+        assert "SHOEBOX_API_KEY" not in flag(argv, "--set-secrets")
+
     def test_job_env_merges_over_defaults(self):
         job = {**JOB, "env": {"SHOEBOX_LOG_DIR": "logs", "TZ": "UTC"}}
         assert flag(self.render(job), "--set-env-vars") == (
@@ -464,6 +479,22 @@ class TestServices:
             tmp_path, 'services:\n  - {name: api, run: api, schedule: "0 1 * * *"}\n'
         )
         with pytest.raises(deploy.ConfigError, match="no `schedule`"):
+            deploy.load_config(path)
+
+    def test_only_notify_purchases_gets_the_commands_bot_token(self):
+        _, entries = deploy.load_config(REPO_ROOT / "deploy" / "jobs.yaml")
+        jobs = {e["name"]: e for e in entries if not deploy.is_service(e)}
+        assert jobs["notify-purchases"]["env_secrets"] == {
+            "SHOEBOX_SLACK_COMMANDS_BOT_TOKEN": "shoebox-slack-commands-bot-token:latest"
+        }
+        assert [n for n, j in jobs.items() if j.get("env_secrets")] == ["notify-purchases"]
+
+    def test_bad_job_env_secret_name_rejected(self, tmp_path):
+        path = write_config(
+            tmp_path,
+            "jobs:\n  - {name: j, run: j, schedule: manual, env_secrets: {'bad-name': s:1}}\n",
+        )
+        with pytest.raises(deploy.ConfigError, match="env_secrets"):
             deploy.load_config(path)
 
     def test_bad_env_secret_name_rejected(self, tmp_path):

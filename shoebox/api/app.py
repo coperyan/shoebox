@@ -146,12 +146,14 @@ def create_app(
     run_store: Any = None,
     slack_signing_secret: str | None = None,
     slack_client: Any = None,
+    purchase_log: Any = None,
 ) -> FastAPI:
     """Build the application. Every collaborator can be injected for tests; the
     defaults are the real settings, ``SHOEBOX_API_KEY`` from the environment,
     the BigQuery metadata loader, a lazily constructed ``GCSClient``, the
-    Cloud Run job client and the run-record store built on that GCS client.
-    The ``/slack`` routes exist only when a Slack signing secret is set
+    Cloud Run job client, the run-record store built on that GCS client, and
+    the BigQuery purchase log the Slack purchase buttons write to. The
+    ``/slack`` routes exist only when a Slack signing secret is set
     (``SHOEBOX_SLACK_COMMANDS_SIGNING_SECRET``), and then need a client for
     that app's bot (``SHOEBOX_SLACK_COMMANDS_BOT_TOKEN``)."""
     settings = settings or get_settings()
@@ -233,6 +235,13 @@ def create_app(
             return run_store
         return ListingRunStore.from_settings(settings, gcs=ctx.gcs)
 
+    def purchase_log_factory() -> Any:
+        if purchase_log is not None:
+            return purchase_log
+        from shoebox.services.purchase_alerts import PurchaseLog
+
+        return PurchaseLog.from_settings(settings)
+
     ctx = ApiContext(
         settings=settings,
         api_key=api_key,
@@ -242,6 +251,7 @@ def create_app(
         clock=clock,
         job_runner_factory=job_runner_factory,
         run_store_factory=run_store_factory,
+        purchase_log_factory=purchase_log_factory,
     )
 
     app = FastAPI(title="shoebox listing-queue API", version=_shoebox_version())

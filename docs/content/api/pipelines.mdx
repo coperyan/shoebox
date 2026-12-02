@@ -10,6 +10,7 @@ End-to-end runnable workflows, roughly one per CLI command.
 - [`shoebox.pipelines.end_oos_listings`](#shoeboxpipelinesend_oos_listings)
 - [`shoebox.pipelines.enhance_listing_titles`](#shoeboxpipelinesenhance_listing_titles)
 - [`shoebox.pipelines.load_listing_queue_from_excel`](#shoeboxpipelinesload_listing_queue_from_excel)
+- [`shoebox.pipelines.notify_purchases`](#shoeboxpipelinesnotify_purchases)
 - [`shoebox.pipelines.plan_store_categories`](#shoeboxpipelinesplan_store_categories)
 - [`shoebox.pipelines.preview_search`](#shoeboxpipelinespreview_search)
 - [`shoebox.pipelines.refresh_listings`](#shoeboxpipelinesrefresh_listings)
@@ -422,6 +423,31 @@ partway through a 1,000-listing sweep shouldn't strand the rest.
 Copy the local queue over the ``paths.queue_uri`` object, which is what
 ``create-listings`` reads when that setting is on -- without this it would
 list whatever the GCS queue last held instead of the file just written.
+```
+
+---
+
+### `shoebox.pipelines.notify_purchases`
+
+[Source](https://github.com/coperyan/shoebox/blob/main/shoebox/pipelines/notify_purchases.py)
+
+Post new eBay purchases to Slack as TCDB to-dos (services/purchase_alerts.py).
+
+```
+Runs every 15 minutes as a Cloud Run job. Reads purchases straight from eBay
+(not BigQuery, which ``sync-purchases`` refreshes only nightly), posts every
+line the log has never seen, and records what it did. The first run against an
+empty log skips anything already delivered, so the backlog that reaches the
+channel is just the cards still in the mail.
+```
+
+#### `notify_purchases(*, days: int=BUYER_ORDER_MAX_DAYS, dry_run: bool=False, trading: Any=None, log: Any=None, slack: Any=None, settings: Any=None, clock: Callable[[], datetime]=utc_now) -> AlertPlan`
+
+```
+Post every purchased line from the last ``days`` days the log hasn't seen.
+
+``dry_run`` reads eBay and the log and reports what would be posted or
+skipped, but posts and writes nothing.
 ```
 
 ---

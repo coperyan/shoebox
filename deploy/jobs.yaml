@@ -128,6 +128,26 @@ jobs:
     timeout: 600s
     memory: 512Mi
 
+  # eBay purchases as Slack to-dos: each new purchased line is posted once to
+  # slack.purchases_channel with a "Done in TCDB" button, and every post and
+  # click is logged in ebay.purchases_tcdb_log (view: ebay.v_purchases_tcdb).
+  # Reads eBay directly (one or two GetOrders calls, plus a GetItem for each
+  # new card's photo), so a purchase shows up within 15 minutes rather than
+  # after the nightly sync-purchases. The first run against an empty log skips
+  # anything already delivered.
+  #
+  # Posted by the Shoebox Commands app, not the Socket Mode bot, because only
+  # that app sends button clicks to shoebox-api, hence its bot token here. The
+  # app must be invited to the channel (/invite @Shoebox Commands).
+  - name: notify-purchases
+    run: notify-purchases
+    description: Post new eBay purchases to Slack with a Done in TCDB button.
+    schedule: "*/15 * * * *"
+    timeout: 300s
+    memory: 512Mi
+    env_secrets:
+      SHOEBOX_SLACK_COMMANDS_BOT_TOKEN: shoebox-slack-commands-bot-token:latest
+
   # Windows calls this task end_oos_listings; Cloud Run names must be
   # lowercase letters, digits and hyphens.
   - name: end-oos-listings

@@ -88,6 +88,10 @@ slack:
   search_channel: C0123456789
   # send-offers prompts. Optional; falls back to pricing_channel when unset.
   offers_channel: C0123456789
+  # eBay purchases to tick off once handled in TCDB (notify-purchases). Posted
+  # by the Shoebox Commands app, so invite that app here, not the bot above.
+  # Optional; falls back to notify_channel.
+  purchases_channel: C0123456789
   # Slack user IDs allowed to run commands in command_channel; empty = anyone
   # in the channel. Find yours: Slack profile -> "..." -> Copy member ID.
   # Also the only users who get buttons on the Slack Commands app's Home tab

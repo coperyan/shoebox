@@ -267,6 +267,50 @@ a deployed job.
 Setup (app manifest, secrets, allowlist, deploy, events) is in
 [deployment.md](/guides/deployment#slack-home-tab-buttons).
 
+## Purchase to-dos (TCDB)
+
+Every card you buy on eBay is posted once to `slack.purchases_channel` (falls
+back to `notify_channel`) by `notify-purchases`, a Cloud Run job that runs
+every 15 minutes (`services/purchase_alerts.py`,
+`pipelines/notify_purchases.py`). Once the card is in TCDB (e.g. as
+In-Transit (Inbound)), click **✅ Done in TCDB**.
+
+Each message shows the listing title (linked to eBay) and photo, what the card
+cost (price + its share of shipping + tax), the seller, the purchase date and
+the order id. **Find on TCDB** opens an advanced search on the title's year and
+card number. The player name is left out, because seller titles put it on
+either side of the number. Titles without a `#number` get no search button.
+
+**The log.** Every post and click is a row in BigQuery
+`ebay.purchases_tcdb_log`: `posted`, `skipped` (cancelled, refunded, or
+already delivered on the very first run), `handled` (who clicked, when) or
+`reopened` (**Undo**). A purchase line with any row is never posted again. The
+view `ebay.v_purchases_tcdb` (`configs/bigquery/views/v_purchases_tcdb.sql`)
+gives each purchase's current `tcdb_status` (`handled` / `pending` / `skipped`
+/ `not posted`). Your handled list is
+`SELECT * FROM ebay.v_purchases_tcdb WHERE tcdb_status = 'handled'`.
+
+**How a click works:** the messages are posted by the **Shoebox Commands**
+app, not the Socket Mode bot, so their clicks reach `POST /slack/interactions`
+on `shoebox-api` (only `slack.allowed_user_ids`, as for the Home tab). The API
+appends the `handled` row first (a BigQuery streaming insert, well inside
+Slack's 3 seconds), then rewrites the message with "✅ Handled in TCDB by
+@you" and an **Undo** button. If the log write fails, the message stays as it
+was and only you get an ephemeral "nothing changed, try again".
+
+**What gets posted:** purchases come straight from eBay (Trading `GetOrders`
+as buyer, the last 90 days), not from `ebay.purchases`, so a new purchase
+shows up within 15 minutes rather than after the nightly `sync-purchases`.
+Cancelled and refunded lines are logged as `skipped`. On the first run, when the
+log is empty, anything eBay already shows as delivered is skipped too, so the
+backlog that reaches the channel is only what's still in the mail.
+`shoebox notify-purchases --dry-run` lists what would be posted or skipped.
+
+**Setup:** invite the Shoebox Commands app to the channel (`/invite @Shoebox
+Commands`; it has only `chat:write`, so it can't join by itself), and set
+`slack.purchases_channel` in the uploaded `app.yaml`. The job gets the app's
+bot token from Secret Manager (`env_secrets` in `deploy/jobs.yaml`).
+
 ## Threaded order summaries
 
 `orders-awaiting-shipment --message` posts a single parent line

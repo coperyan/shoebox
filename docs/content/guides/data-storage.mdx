@@ -47,6 +47,7 @@ by the shipped SQL views/queries:
 | `ebay` | `watch_list` | `sync-watch-list` | `watch_list.json` | Watched listings (any seller) + item-specifics/picture URLs as JSON columns; `detail_error` set when `GetItem` failed |
 | `ebay` | `purchases` | `sync-purchases` | `purchases.json` | Orders this account placed as a buyer, one row per line item (price, shipping/tax share, `line_total`, tracking, delivery, refunds). eBay only returns 90 days, so each daily run re-appends that window |
 | `ebay` | `purchases_current` | `sync-purchases` (`tbl_purchases_current.sql`) | — | Latest snapshot per `order_line_item_id`; keeps purchases after they age out of eBay's 90 days |
+| `ebay` | `purchases_tcdb_log` | `notify-purchases` + the Slack Done/Undo buttons (`shoebox-api`) | `purchases_tcdb_log.json` | Append-only (streaming inserts), one row per event: `posted`, `skipped`, `handled`, `reopened`. Created by the job on first run. View `v_purchases_tcdb` gives each purchase's current `tcdb_status` |
 | `ebay` | `ebay_listings` | `create-listings` / variation pipeline | `ebay_listings.json` | `EbayListingResult` rows: sku, ids, success, full request/response JSON |
 | `images` | `image_log` | `ImageLogClient` | `image_log.json` | One row per net-new image upload |
 | `ebay` | `search_hits` | `watch-searches` | `search_hits.json` | One row per saved-search observation. `is_seed`/`notified` distinguish silent seeds and `max_notify` overflow from real alerts; `hit_type` is always `NEW_LISTING` in v1 |

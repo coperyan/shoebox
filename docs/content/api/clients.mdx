@@ -56,6 +56,28 @@ Run a SQL file located under settings.paths.query_dir.
 Load newline-delimited JSON from GCS into BigQuery.
 ```
 
+##### `ensure_table(*, dataset: str, table: str, schema_path: Path) -> None`
+
+```
+Create ``dataset.table`` with the schema file's columns unless it exists.
+```
+
+##### `insert_rows(*, dataset: str, table: str, rows: list[dict[str, Any]]) -> None`
+
+```
+Stream rows into an existing table. Raises if BigQuery rejects any of them.
+
+A streaming insert is visible to queries at once and takes a fraction
+of a second, which is what a Slack click (3 seconds to answer) needs;
+a load job or DML insert would not fit.
+```
+
+##### `query_rows(sql: str) -> list[dict[str, Any]]`
+
+```
+Run inline SQL and return its rows as dicts.
+```
+
 ---
 
 ### `shoebox.clients.chromedriver`

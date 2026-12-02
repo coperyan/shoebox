@@ -9,6 +9,10 @@ tab. Every request must carry a valid signature from the app's signing
 secret, and only ``slack.allowed_user_ids`` see buttons or start anything --
 nobody, while that list is empty.
 
+The same app posts the eBay purchase to-dos (``notify-purchases``), so their
+"Done in TCDB" / Undo clicks arrive here too and go to
+``services/purchase_alerts.handle_click``, under the same allowlist.
+
 It is a separate app from the bot in ``utils/slack.py`` on purpose: that one
 uses Socket Mode, which delivers every click over the socket instead of to a
 URL, so send-offers' prompts and an HTTP endpoint can't share it.
@@ -36,6 +40,7 @@ from slack_sdk.signature import SignatureVerifier
 
 from shoebox.api.deps import ApiContext, get_ctx
 from shoebox.clients.cloud_run import Execution
+from shoebox.services import purchase_alerts
 from shoebox.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -367,6 +372,18 @@ def create_slack_router(
             home_view(commands, statuses, settings=ctx.settings, as_of=as_of, notice=notice),
         )
 
+    def purchase_click(
+        ctx: ApiContext, user_id: str, action: dict[str, Any], payload: dict[str, Any]
+    ) -> None:
+        try:
+            log = ctx.purchase_log
+        except Exception:
+            logger.exception("could not build the purchase log; click ignored")
+            return
+        purchase_alerts.handle_click(
+            action=action, payload=payload, user_id=user_id, log=log, slack=slack, clock=ctx.clock
+        )
+
     router = APIRouter(prefix="/slack", include_in_schema=False)
 
     @router.post("/events")
@@ -401,6 +418,8 @@ def create_slack_router(
                 await run_in_threadpool(
                     run_from_click, ctx, user_id, job, payload.get("view") or {}
                 )
+            elif action_id in purchase_alerts.PURCHASE_ACTION_IDS:
+                await run_in_threadpool(purchase_click, ctx, user_id, action, payload)
         return Response(status_code=200)
 
     return router

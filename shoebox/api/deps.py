@@ -95,9 +95,11 @@ class ApiContext:
     clock: Clock = utc_now
     job_runner_factory: Callable[[], Any] | None = None
     run_store_factory: Callable[[], Any] | None = None
+    purchase_log_factory: Callable[[], Any] | None = None
     _gcs: Any = field(default=None, repr=False)
     _job_runner: Any = field(default=None, repr=False)
     _run_store: Any = field(default=None, repr=False)
+    _purchase_log: Any = field(default=None, repr=False)
 
     @property
     def gcs(self) -> Any:
@@ -120,6 +122,15 @@ class ApiContext:
                 raise RuntimeError("no listing-run store configured")
             self._run_store = self.run_store_factory()
         return self._run_store
+
+    @property
+    def purchase_log(self) -> Any:
+        """The ``ebay.purchases_tcdb_log`` writer behind the purchase Done buttons."""
+        if self._purchase_log is None:
+            if self.purchase_log_factory is None:
+                raise RuntimeError("no purchase log configured")
+            self._purchase_log = self.purchase_log_factory()
+        return self._purchase_log
 
 
 def get_ctx(request: Request) -> ApiContext:

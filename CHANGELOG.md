@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`notify-purchases`: eBay purchases as Slack to-dos for TCDB.** A Cloud
+  Run job every 15 minutes reads the account's purchases straight from eBay
+  and posts each new one once to `slack.purchases_channel`: title and photo,
+  what the card cost, seller, date, a **Find on TCDB** search (year + card
+  number), and a **✅ Done in TCDB** button. Clicks go to `shoebox-api`
+  (`POST /slack/interactions`, the Shoebox Commands app, `allowed_user_ids`
+  only), which logs a `handled` row and rewrites the message with who and
+  when, plus **Undo**. Every post, skip and click is a row in
+  `ebay.purchases_tcdb_log`; `ebay.v_purchases_tcdb` gives each purchase's
+  current status. Cancelled and refunded lines are never posted, and the
+  first run (empty log) skips anything already delivered. New:
+  `services/purchase_alerts.py`, `pipelines/notify_purchases.py`,
+  `BigQueryClient.ensure_table` / `insert_rows` / `query_rows`, the
+  `slack.purchases_channel` setting, and `env_secrets:` on jobs in
+  `deploy/jobs.yaml` (per entry, never inherited).
 - **`sync-purchases`: eBay purchase history in BigQuery.**
   `TradingClient.get_purchases` / `get_purchase_orders` call Trading
   `GetOrders` with `OrderRole=Buyer` and flatten each order this account
