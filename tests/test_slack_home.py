@@ -70,6 +70,7 @@ def _app(*, allowed=(ME,), runner=None, slack=None, **kwargs):
     settings = _settings()
     settings.slack.notify_channel = "C0NOTIFY"
     settings.slack.offers_channel = "C0OFFERS"
+    settings.slack.purchases_channel = "C0PURCH"
     settings.slack.allowed_user_ids = list(allowed)
     return create_app(
         settings=settings,
@@ -231,6 +232,8 @@ def test_home_tab_lists_every_command_with_its_last_run(slack_env):
     assert "took 2m 13s" in line_for(view, "Sync orders")
     assert "Status unavailable" in line_for(view, "Sync active listings")
     assert "⏳ Running since" in line_for(view, "Sync watch list")
+    assert "<#C0PURCH>" in line_for(view, "Post new purchases")
+    assert "run:notify-purchases" in action_ids(view)
     offers = line_for(view, "Send offers")
     assert "<#C0OFFERS>" in offers
     assert "❌ Failed" in offers and "<https://logs.example/x|logs>" in offers

@@ -276,7 +276,8 @@ in Slack's sidebar, and its Home tab has a Run button for each job in
 `HOME_COMMANDS` (`shoebox/api/slack_home.py`), with how that job last ran.
 Today that's `orders-awaiting-shipment` (pull order),
 `orders-awaiting-shipment-buyer`, `sync-orders`,
-`sync-active-listings`, `sync-watch-list` and `send-offers`. How it works and
+`sync-active-listings`, `sync-watch-list`, `notify-purchases` and
+`send-offers`. How it works and
 how to add a button: [slack.md](/guides/slack#app-home-buttons). The `/slack`
 routes exist only when `SHOEBOX_SLACK_COMMANDS_SIGNING_SECRET` is set, and the
 service won't start with it but without `SHOEBOX_SLACK_COMMANDS_BOT_TOKEN`.
