@@ -1,8 +1,10 @@
-"""Trading client: connection reuse, concurrency, quota handling, GetMyeBaySelling paging."""
+"""Trading client: connection reuse, concurrency, quota handling, GetMyeBaySelling paging,
+buyer-side GetOrders (purchases)."""
 
 from __future__ import annotations
 
 import threading
+from datetime import UTC, datetime
 
 import pytest
 
@@ -463,3 +465,214 @@ class TestGetWatchList:
         client, _ = self._client_with_pages(monkeypatch, [[self._item("1")]])
         (node,) = client.get_watch_list_items()
         assert node["Seller"]["FeedbackScore"] == "100"
+
+
+class TestGetPurchases:
+    """GetOrders as buyer: paging, the 90-day window, and the per-line flatten."""
+
+    NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
+
+    @staticmethod
+    def _money(amount):
+        return {"@currencyID": "USD", "#text": amount}
+
+    def _txn(self, item_id, txn_id, price, shipping, tax, **extra):
+        return {
+            "OrderLineItemID": f"{item_id}-{txn_id}",
+            "TransactionID": txn_id,
+            "Item": {"ItemID": item_id, "Title": f"card {item_id}"},
+            "QuantityPurchased": "1",
+            "TransactionPrice": self._money(price),
+            "ActualShippingCost": self._money(shipping),
+            "Taxes": {"TotalTaxAmount": self._money(tax)},
+            "CreatedDate": "2026-11-16T02:32:09.000Z",
+            "Status": {"InquiryStatus": "NotApplicable", "ReturnStatus": "NotApplicable"},
+            **extra,
+        }
+
+    def _order(self, order_id, txns, total="40.32", **extra):
+        return {
+            "OrderID": order_id,
+            "OrderStatus": "Completed",
+            "CancelStatus": "NotApplicable",
+            "CheckoutStatus": {"Status": "Complete", "PaymentMethod": "PayPal"},
+            "SellerUserID": "garretts_closet",
+            "CreatedTime": "2026-11-16T03:15:42.000Z",
+            "PaidTime": "2026-11-16T03:15:42.186Z",
+            "ShippedTime": "2026-11-20T21:56:35.000Z",
+            "Subtotal": self._money("34.5"),
+            "Total": self._money(total),
+            "AmountPaid": self._money(total),
+            "ShippingServiceSelected": {
+                "ShippingService": "US_eBayStandardEnvelope",
+                "ShippingServiceCost": self._money("2.5"),
+                "ShippingPackageInfo": {"ActualDeliveryTime": "2026-11-27T17:18:00.000Z"},
+            },
+            # Deliberately present: none of it may reach a row.
+            "ShippingAddress": {"Name": "Buyer Name", "Phone": "5555555555"},
+            "TransactionArray": {"Transaction": txns},
+            **extra,
+        }
+
+    def _client_with_pages(self, monkeypatch, pages):
+        client = _client(monkeypatch)
+        bodies: list[str] = []
+
+        def fake_call(self, *, call_name, body, site_id, compatibility_level, timeout=60):
+            assert call_name == "GetOrders"
+            bodies.append(body)
+            index = len(bodies) - 1
+            return {
+                "OrderArray": {"Order": pages[index]},
+                "HasMoreOrders": "true" if index < len(pages) - 1 else "false",
+            }
+
+        monkeypatch.setattr(TradingClient, "_trading_call", fake_call)
+        return client, bodies
+
+    def test_pages_on_has_more_orders_and_asks_as_buyer(self, monkeypatch):
+        # Page 2 is a single order: xmltodict gives a dict, not a list.
+        pages = [
+            [self._order("A", self._txn("1", "11", "25.0", "1.25", "2.53"))],
+            self._order("B", self._txn("2", "22", "9.5", "1.25", "1.04")),
+        ]
+        client, bodies = self._client_with_pages(monkeypatch, pages)
+
+        orders = client.get_purchase_orders(now=self.NOW)
+
+        assert [o["OrderID"] for o in orders] == ["A", "B"]
+        assert "<OrderRole>Buyer</OrderRole>" in bodies[0]
+        assert "<OrderStatus>All</OrderStatus>" in bodies[0]
+        assert "<PageNumber>2</PageNumber>" in bodies[1]
+
+    def test_window_stays_inside_ebays_90_days(self, monkeypatch):
+        client, bodies = self._client_with_pages(monkeypatch, [[]])
+        client.get_purchase_orders(now=self.NOW)
+        # 90 days back from 2026-12-02 12:00Z is 2026-09-03 12:00Z; the margin
+        # keeps the request just inside it.
+        assert "<CreateTimeFrom>2026-09-03T12:15:00.000Z</CreateTimeFrom>" in bodies[0]
+        assert "<CreateTimeTo>2026-12-02T12:00:00.000Z</CreateTimeTo>" in bodies[0]
+
+    @pytest.mark.parametrize("days", [0, 91])
+    def test_days_outside_ebays_limit_are_refused(self, monkeypatch, days):
+        client, bodies = self._client_with_pages(monkeypatch, [[]])
+        with pytest.raises(ValueError):
+            client.get_purchase_orders(days=days)
+        assert bodies == []
+
+    def test_empty_page_stops_even_if_has_more_says_true(self, monkeypatch):
+        client = _client(monkeypatch)
+        calls = []
+        monkeypatch.setattr(
+            TradingClient,
+            "_trading_call",
+            lambda self, **kw: calls.append(kw) or {"HasMoreOrders": "true"},
+        )
+        assert client.get_purchases(now=self.NOW) == []
+        assert len(calls) == 1
+
+    def test_one_row_per_line_with_its_share_of_shipping_and_tax(self, monkeypatch):
+        tracked = {
+            "ShippingDetails": {
+                "ShipmentTrackingDetails": {
+                    "ShippingCarrierUsed": "USPS",
+                    "ShipmentTrackingNumber": "9400100000000000000000",
+                }
+            },
+            "ShippingServiceSelected": {
+                "ShippingPackageInfo": {
+                    "ActualDeliveryTime": "2026-11-25T10:00:00.000Z",
+                    "EstimatedDeliveryTimeMin": "2026-11-22T08:00:00.000Z",
+                    "EstimatedDeliveryTimeMax": "2026-11-26T08:00:00.000Z",
+                }
+            },
+        }
+        order = self._order(
+            "04-15447-30296",
+            [
+                self._txn("237172065818", "10086339429303", "25.0", "1.25", "2.53", **tracked),
+                self._txn("237172065819", "10086339429304", "9.5", "1.25", "1.04"),
+            ],
+        )
+        client, _ = self._client_with_pages(monkeypatch, [[order]])
+
+        first, second = client.get_purchases(now=self.NOW)
+
+        assert first == {
+            "order_id": "04-15447-30296",
+            "order_line_item_id": "237172065818-10086339429303",
+            "item_id": "237172065818",
+            "transaction_id": "10086339429303",
+            "title": "card 237172065818",
+            "variation_title": None,
+            "seller": "garretts_closet",
+            "order_status": "Completed",
+            "cancel_status": "NotApplicable",
+            "checkout_status": "Complete",
+            "payment_method": "PayPal",
+            "quantity": "1",
+            "item_price": "25.0",
+            "shipping_cost": "1.25",
+            "tax": "2.53",
+            "currency": "USD",
+            "order_subtotal": "34.5",
+            "order_shipping_cost": "2.5",
+            "order_total": "40.32",
+            "amount_paid": "40.32",
+            "order_refund_amount": "0",
+            "shipping_service": "US_eBayStandardEnvelope",
+            "tracking_number": "9400100000000000000000",
+            "shipping_carrier": "USPS",
+            "inquiry_status": "NotApplicable",
+            "return_status": "NotApplicable",
+            "purchased_time": "2026-11-16T02:32:09.000Z",
+            "paid_time": "2026-11-16T03:15:42.186Z",
+            "shipped_time": "2026-11-20T21:56:35.000Z",
+            "estimated_delivery_min": "2026-11-22T08:00:00.000Z",
+            "estimated_delivery_max": "2026-11-26T08:00:00.000Z",
+            # The line's own delivery time wins over the order's.
+            "delivered_time": "2026-11-25T10:00:00.000Z",
+            "view_item_url": "https://www.ebay.com/itm/237172065818",
+        }
+        # No tracking on the second line; delivery falls back to the order's.
+        assert second["tracking_number"] is None and second["shipping_carrier"] is None
+        assert second["delivered_time"] == "2026-11-27T17:18:00.000Z"
+        assert second["order_id"] == first["order_id"]
+
+    def test_refunds_are_summed_and_failed_ones_ignored(self, monkeypatch):
+        refunds = {
+            "Refunds": {
+                "Refund": [
+                    {"RefundStatus": "Succeeded", "RefundAmount": self._money("-3.91")},
+                    {"RefundStatus": "Succeeded", "RefundAmount": self._money("-0.25")},
+                    {"RefundStatus": "Failed", "RefundAmount": self._money("-99.00")},
+                ]
+            }
+        }
+        order = self._order(
+            "01-15229-70150",
+            self._txn("1", "11", "2.55", "1.36", "0.25", Status={"InquiryStatus": "x"}),
+            total="0.0",
+            MonetaryDetails=refunds,
+        )
+        client, _ = self._client_with_pages(monkeypatch, [[order]])
+        (row,) = client.get_purchases(now=self.NOW)
+        assert row["order_refund_amount"] == "4.16"
+        assert row["order_total"] == "0.0"
+        assert row["item_price"] == "2.55"
+
+    def test_multiple_tracking_numbers_are_joined(self, monkeypatch):
+        shipping = {
+            "ShippingDetails": {
+                "ShipmentTrackingDetails": [
+                    {"ShippingCarrierUsed": "USPS", "ShipmentTrackingNumber": "AAA"},
+                    {"ShippingCarrierUsed": "UPS", "ShipmentTrackingNumber": "BBB"},
+                    {"ShippingCarrierUsed": "USPS"},
+                ]
+            }
+        }
+        order = self._order("A", self._txn("1", "11", "5.0", "1.0", "0.5", **shipping))
+        client, _ = self._client_with_pages(monkeypatch, [[order]])
+        (row,) = client.get_purchases(now=self.NOW)
+        assert row["tracking_number"] == "AAA, BBB"
+        assert row["shipping_carrier"] == "USPS, UPS"

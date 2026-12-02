@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`sync-purchases`: eBay purchase history in BigQuery.**
+  `TradingClient.get_purchases` / `get_purchase_orders` call Trading
+  `GetOrders` with `OrderRole=Buyer` and flatten each order this account
+  placed to one row per line item: seller, price, the line's share of
+  shipping and tax, tracking, ship/delivery times, inquiry/return status and
+  the order's succeeded refunds. The buyer's own address, email and phone
+  are left out. eBay only returns the last 90 days (an older
+  `CreateTimeFrom` fails with error 21920384), so the new daily Cloud Run job
+  `sync-purchases` (04:45 Pacific) appends that window to `ebay.purchases`
+  and rebuilds `ebay.purchases_current` (latest snapshot per
+  `order_line_item_id`, `tbl_purchases_current.sql`), which keeps purchases
+  after eBay stops returning them. `--days N` (1–90) narrows the window.
 - **`tcdb-reconcile`: take cards sold on eBay out of the TCDB collection.**
   Pulls the non-variation sales created since a stored reconciled-through
   date from BigQuery (`configs/bigquery/queries/tcdb_sold_cards.sql` over

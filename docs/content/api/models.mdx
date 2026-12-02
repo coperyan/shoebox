@@ -1063,7 +1063,7 @@ long-running process should pick up edits to the file.
 
 ``path`` may be a ``gs://bucket/object`` URI, which is how the Cloud Run
 job reads the copy a push to the searches repo deploys (see
-docs/deployment.md). It is re-downloaded on every call for the same reason
+docs/content/guides/deployment.mdx). It is re-downloaded on every call for the same reason
 a local file is re-read.
 ```
 
@@ -1325,6 +1325,21 @@ loaded: bool = False
 quick_add: bool = False
 add_another: bool = False
 remove: bool = False
+quantity: int | None = None
+```
+
+#### `class CollectionInspection(Model)`
+
+```
+A ViewCard.cfm page and the state of its collection box, read without changing anything.
+```
+
+**Fields**
+
+```
+card: TcdbCardPage
+widget: CollectionWidget
+widget_html: str = ''
 ```
 
 #### `class CollectionAddResult(Model)`
@@ -1388,6 +1403,112 @@ category: str = ''
 page_index: int = 1
 total_records: int | None = None
 total_pages: int | None = None
+```
+
+#### `class CollectionRemoveResult(Model)`
+
+```
+Outcome of removing copies of a card from the collection on its ViewCard.cfm page.
+```
+
+**Fields**
+
+```
+status: str
+card: TcdbCardPage
+copies_requested: int = 1
+copies_removed: int = 0
+still_owned: bool | None = None
+detail: str = ''
+request_url: str | None = None
+widget_html: str = ''
+```
+
+#### `class SoldCard(Model)`
+
+```
+One sold eBay line item (never a variation) and the checklist card its
+SKU resolves to. Built from ``configs/bigquery/queries/tcdb_sold_cards.sql``.
+
+``matched`` is false when the SKU matched no checklist card; the card
+columns are then empty and only ``ebay_title`` says what sold.
+```
+
+**Fields**
+
+```
+order_line_key: str
+order_id: str = ''
+line_item_id: str = ''
+order_created_date: date
+ebay_title: str = ''
+sku: str = ''
+quantity: int = 1
+legacy_item_id: str = ''
+matched: bool = False
+set_year: str = ''
+set_name: str = ''
+subset_name: str = ''
+subset_type: str = ''
+parallel_variety: str = ''
+card_number: str = ''
+player: str = ''
+team: str = ''
+print_run: int | None = None
+```
+
+##### `property description`
+
+```
+The card as the checklist knows it, in TCDB's title shape:
+``2020 Topps Chrome - Pink Refractor #1 Mike Trout``. The eBay title
+when the SKU matched nothing.
+```
+
+##### `property search_name`
+
+```
+Name for the search form: the first player of a multi-player card.
+```
+
+#### `class ReconcileEntry(Model)`
+
+```
+One line of the reconcile ledger: what was decided about one sold line item.
+
+``removed`` and ``ignored`` are final (the sale is never shown again);
+``skipped`` and ``failed`` are not, so the sale comes back next run.
+```
+
+**Fields**
+
+```
+order_line_key: str
+order_id: str = ''
+line_item_id: str = ''
+order_created_date: date
+status: str
+card: str = ''
+quantity: int = 1
+tcdb_title: str = ''
+tcdb_url: str = ''
+copies_removed: int = 0
+detail: str = ''
+at: datetime = Field(default_factory=utc_now)
+```
+
+#### `class ReconcileState(Model)`
+
+```
+Where the reconcile left off: every sale created on or before
+``reconciled_through`` has been dealt with.
+```
+
+**Fields**
+
+```
+reconciled_through: date | None = None
+updated_at: datetime | None = None
 ```
 
 ---

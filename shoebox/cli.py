@@ -94,6 +94,18 @@ def main() -> None:
         help="Concurrent GetItem calls (default 12); lower it if eBay starts throttling",
     )
 
+    # Purchases (buyer side)
+    p_purchases = sub.add_parser(
+        "sync-purchases",
+        help="Snapshot eBay purchases (orders placed as buyer) into GCS/BigQuery..",
+    )
+    p_purchases.add_argument(
+        "--days",
+        type=int,
+        default=90,
+        help="How far back to pull, 1-90 (default 90, eBay's GetOrders limit)",
+    )
+
     # Orders
     sub.add_parser("sync-orders", help="Sync orders in GCS/BigQuery..")
 
@@ -568,6 +580,14 @@ def main() -> None:
         from shoebox.pipelines.sync_orders import sync_orders
 
         sync_orders()
+        return
+
+    if args.cmd == "sync-purchases":
+        from shoebox.pipelines.sync_purchases import sync_purchases
+
+        if not 1 <= args.days <= 90:
+            raise SystemExit("--days must be between 1 and 90 (eBay's GetOrders limit)")
+        sync_purchases(days=args.days)
         return
 
     if args.cmd == "sync-active-listing-details":

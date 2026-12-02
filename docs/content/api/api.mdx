@@ -8,6 +8,7 @@ The FastAPI service behind the iOS app: routes, dependencies, schemas and the GC
 - [`shoebox.api.queue_store`](#shoeboxapiqueue_store)
 - [`shoebox.api.schemas`](#shoeboxapischemas)
 - [`shoebox.api.server`](#shoeboxapiserver)
+- [`shoebox.api.slack_home`](#shoeboxapislack_home)
 
 ### `shoebox.api`
 
@@ -16,7 +17,7 @@ The FastAPI service behind the iOS app: routes, dependencies, schemas and the GC
 The listing-queue HTTP API: the iOS app's backend (``shoebox api``).
 
 ```
-See docs/api.md. ``create_app`` builds the FastAPI application; ``serve`` runs
+See docs/content/guides/api.mdx. ``create_app`` builds the FastAPI application; ``serve`` runs
 it under uvicorn.
 ```
 
@@ -26,7 +27,7 @@ it under uvicorn.
 
 [Source](https://github.com/coperyan/shoebox/blob/main/shoebox/api/app.py)
 
-FastAPI application for the listing queue (see docs/api.md).
+FastAPI application for the listing queue (see docs/content/guides/api.mdx).
 
 ```
 The phone talks only to this: it reads the dropdown metadata, previews and
@@ -36,6 +37,9 @@ the queue to be listed. The enriched queue lands at ``paths.queue_uri`` in
 GCS, where ``create-listings`` picks it up: on the workstation by hand, or as
 the Cloud Run job this API starts (``POST /queue/listings``), which fetches
 scans from OneDrive and reports progress to a run record the phone polls.
+
+When configured, it also serves the Slack Commands app's Home tab, whose
+buttons start Cloud Run jobs (``api/slack_home.py``).
 ```
 
 #### `enrich_rows(rows: list[QueueRowIn], bundle: MetadataBundle) -> list[RowResult]`
@@ -44,13 +48,16 @@ scans from OneDrive and reports progress to a run record the phone polls.
 Run ``build_enriched_json`` per row and attach the UI's soft warnings.
 ```
 
-#### `create_app(*, settings: Settings | None=None, api_key: str | None=None, metadata_loader: Loader | None=None, gcs: Any=None, metadata_ttl_s: int=3600, clock: Clock | None=None, job_runner: Any=None, run_store: Any=None) -> FastAPI`
+#### `create_app(*, settings: Settings | None=None, api_key: str | None=None, metadata_loader: Loader | None=None, gcs: Any=None, metadata_ttl_s: int=3600, clock: Clock | None=None, job_runner: Any=None, run_store: Any=None, slack_signing_secret: str | None=None, slack_client: Any=None) -> FastAPI`
 
 ```
 Build the application. Every collaborator can be injected for tests; the
 defaults are the real settings, ``SHOEBOX_API_KEY`` from the environment,
 the BigQuery metadata loader, a lazily constructed ``GCSClient``, the
 Cloud Run job client and the run-record store built on that GCS client.
+The ``/slack`` routes exist only when a Slack signing secret is set
+(``SHOEBOX_SLACK_COMMANDS_SIGNING_SECRET``), and then need a client for
+that app's bot (``SHOEBOX_SLACK_COMMANDS_BOT_TOKEN``).
 ```
 
 ---
@@ -125,7 +132,7 @@ Reads and writes the two queue objects. ``gcs`` needs ``upload_text`` and
 
 [Source](https://github.com/coperyan/shoebox/blob/main/shoebox/api/schemas.py)
 
-Request/response models for the listing-queue API (docs/api.md).
+Request/response models for the listing-queue API (docs/content/guides/api.mdx).
 
 #### `class QueueRowIn(BaseModel)`
 
@@ -357,5 +364,76 @@ runs: list[dict[str, Any]]
 [Source](https://github.com/coperyan/shoebox/blob/main/shoebox/api/server.py)
 
 Run the listing-queue API under uvicorn (``shoebox api``).
+
+---
+
+### `shoebox.api.slack_home`
+
+[Source](https://github.com/coperyan/shoebox/blob/main/shoebox/api/slack_home.py)
+
+Slack App Home buttons that start Cloud Run jobs (docs/content/guides/slack.mdx).
+
+```
+A second Slack app, "Shoebox Commands", talks to this API over HTTP. Slack
+POSTs to ``/slack/events`` whenever someone opens the app's Home tab, and we
+publish one button per ``HOME_COMMANDS`` entry with how its job last ran; it
+POSTs to ``/slack/interactions`` when a button is clicked, and we start that
+Cloud Run job with the args deployed in deploy/jobs.yaml, then republish the
+tab. Every request must carry a valid signature from the app's signing
+secret, and only ``slack.allowed_user_ids`` see buttons or start anything --
+nobody, while that list is empty.
+
+It is a separate app from the bot in ``utils/slack.py`` on purpose: that one
+uses Socket Mode, which delivers every click over the socket instead of to a
+URL, so send-offers' prompts and an HTTP endpoint can't share it.
+
+All work happens before the response (Cloud Run throttles the CPU once a
+request returns) and Slack waits only 3 seconds, so a click checks and starts
+one job and republishes the tab from the statuses stored in the view's
+``private_metadata`` rather than asking Cloud Run about every job again.
+```
+
+#### `class HomeCommand`
+
+```
+One Home-tab button. ``job`` names a Cloud Run job in deploy/jobs.yaml,
+started with the args deployed there; Slack never supplies arguments.
+```
+
+**Fields**
+
+```
+job: str
+label: str
+description: str
+confirm: str | None = None
+```
+
+#### `status_line(execution: Execution | None) -> str`
+
+```
+One mrkdwn line for a job's latest execution.
+```
+
+#### `home_view(commands: tuple[HomeCommand, ...], statuses: dict[str, str], *, settings: Settings, as_of: datetime, notice: str | None=None) -> dict[str, Any]`
+
+```
+The Home tab for an allowed user: a button and status line per command.
+```
+
+#### `not_allowed_view(user_id: str, *, empty_allowlist: bool) -> dict[str, Any]`
+
+```
+The Home tab for everyone else. Shows their member ID, which is what
+goes into ``slack.allowed_user_ids``.
+```
+
+#### `create_slack_router(*, signing_secret: str, slack: Any, commands: tuple[HomeCommand, ...]=HOME_COMMANDS) -> APIRouter`
+
+```
+``/slack/events`` and ``/slack/interactions``. ``slack`` is a
+``slack_sdk.WebClient`` holding the Commands app's bot token; Cloud Run
+calls go through the API's own job runner.
+```
 
 ---

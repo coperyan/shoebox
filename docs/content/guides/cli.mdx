@@ -333,6 +333,25 @@ item specifics, category, condition, pictures — the same concurrent sweep as
 details can't be fetched is still written, with the reason in `detail_error`.
 `--workers N` sets the number of concurrent `GetItem` calls (default 12).
 
+### `sync-purchases`
+Snapshots every order this account placed **as a buyer** (Trading `GetOrders`
+with `OrderRole=Buyer`) into `ebay.purchases`, one row per line item: seller,
+price, this line's share of shipping and tax, `line_total`, tracking, ship and
+delivery times, inquiry/return status, and `order_refund_amount`. Each run then
+rebuilds `ebay.purchases_current`, the latest snapshot of every line item ever
+seen.
+
+eBay only returns orders from the **last 90 days**. An older window fails the
+whole call with error 21920384. So `purchases_current` is the only full history,
+and the job runs daily (Cloud Run, 04:45) to keep it. A refunded order keeps its
+line prices; eBay zeroes `order_total`/`amount_paid` instead, and
+`order_refund_amount` says how much came back. The buyer's own address, email
+and phone are never stored.
+
+| Flag | Effect |
+|---|---|
+| `--days N` | How far back to pull, 1–90 (default 90) |
+
 ### `sync-active-listing-details`
 Fetches full `GetItem` detail (item specifics, pictures, condition) for every
 active non-variation listing into `ebay.active_listing_details`. One Trading

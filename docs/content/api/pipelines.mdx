@@ -19,9 +19,11 @@ End-to-end runnable workflows, roughly one per CLI command.
 - [`shoebox.pipelines.sync_active_listings`](#shoeboxpipelinessync_active_listings)
 - [`shoebox.pipelines.sync_metadata`](#shoeboxpipelinessync_metadata)
 - [`shoebox.pipelines.sync_orders`](#shoeboxpipelinessync_orders)
+- [`shoebox.pipelines.sync_purchases`](#shoeboxpipelinessync_purchases)
 - [`shoebox.pipelines.sync_topps_calendar`](#shoeboxpipelinessync_topps_calendar)
 - [`shoebox.pipelines.sync_watch_list`](#shoeboxpipelinessync_watch_list)
 - [`shoebox.pipelines.tcdb_add`](#shoeboxpipelinestcdb_add)
+- [`shoebox.pipelines.tcdb_reconcile`](#shoeboxpipelinestcdb_reconcile)
 - [`shoebox.pipelines.tcdb_search`](#shoeboxpipelinestcdb_search)
 - [`shoebox.pipelines.tcdb_wantlist`](#shoeboxpipelinestcdb_wantlist)
 - [`shoebox.pipelines.variation_template`](#shoeboxpipelinesvariation_template)
@@ -738,6 +740,38 @@ schema in configs/bigquery/schemas/orders.json.
 
 ---
 
+### `shoebox.pipelines.sync_purchases`
+
+[Source](https://github.com/coperyan/shoebox/blob/main/shoebox/pipelines/sync_purchases.py)
+
+Snapshot the account's eBay purchases (buyer-side orders) into BigQuery.
+
+```
+Trading ``GetOrders`` as buyer only reaches back 90 days, so each run appends
+everything bought in that window to ``ebay.purchases`` and rebuilds
+``ebay.purchases_current`` -- the latest snapshot of every line item ever
+seen. Run daily, the current table keeps history long after eBay stops
+returning it.
+```
+
+#### `build_purchase_rows(purchases: list[dict[str, Any]], *, file_date: str) -> list[dict[str, Any]]`
+
+```
+One row per purchased line item, shaped to ``configs/bigquery/schemas/purchases.json``.
+
+``purchases`` is ``TradingClient.get_purchases()`` output (eBay's strings).
+``line_total`` is item_price x quantity + shipping_cost + tax: what that
+card cost, before any refund (see ``order_refund_amount``).
+```
+
+#### `sync_purchases(*, days: int=BUYER_ORDER_MAX_DAYS) -> None`
+
+```
+Pull the last ``days`` days of purchases, append them, rebuild purchases_current.
+```
+
+---
+
 ### `shoebox.pipelines.sync_topps_calendar`
 
 [Source](https://github.com/coperyan/shoebox/blob/main/shoebox/pipelines/sync_topps_calendar.py)
@@ -834,6 +868,184 @@ The advanced search that finds a spec: year + card number + (first) name.
 ```
 Add each card to the TCDB collection. Returns a process exit code
 (0 when every card was added, already owned, or found in a dry run).
+```
+
+---
+
+### `shoebox.pipelines.tcdb_reconcile`
+
+[Source](https://github.com/coperyan/shoebox/blob/main/shoebox/pipelines/tcdb_reconcile.py)
+
+Reconcile eBay sales against the TCDB collection, one card at a time.
+
+```
+Every sale is already in BigQuery (``sync-orders`` runs nightly). This pulls
+the non-variation line items created since the stored *reconciled-through*
+date, searches TCDB for each card (year + card number + first name, the same
+search ``tcdb-add`` uses), shows the candidates with the best match starred,
+and asks what to do::
+
+    [Enter]            remove the starred match from the collection
+    N                  remove result N instead
+    open N             open result N in the browser
+    set field=value    change the search (year, card_number, name, category ...) and search again
+    skip               leave it for next time
+    ignore             never ask again (not tracked on TCDB)
+    quit               stop; everything not yet decided comes back next run
+
+Variation ("You Pick") listings are never shown: those cards are not tracked
+on TCDB. A card sold singly is removed as soon as you pick it. A card sold
+with quantity 2 or more first shows how many copies TCDB says you have and
+asks how many should remain; the rest are removed.
+
+State lives under ``<data_dir>/tcdb_reconcile/``: ``state.json`` holds the
+reconciled-through date, ``ledger.jsonl`` one line per decision. Only
+``removed`` and ``ignored`` are final; a skipped, failed or undecided sale
+holds the date back so it is offered again. The first run needs ``--since``.
+
+Everything but ``run_tcdb_reconcile`` is pure and unit-tested; the browser and
+BigQuery are only touched from there.
+```
+
+#### `final_keys(ledger: Iterable[ReconcileEntry]) -> set[str]`
+
+```
+Line items with a final decision (removed or ignored), by order_line_key.
+```
+
+#### `pending_cards(cards: Iterable[SoldCard], ledger: Iterable[ReconcileEntry]) -> list[SoldCard]`
+
+```
+The sold cards still waiting for a decision, in the order they were sold.
+```
+
+#### `next_reconciled_through(still_pending: Iterable[SoldCard], today: date) -> date`
+
+```
+Everything up to this date is settled: the day before the oldest sale
+still waiting, or today when nothing is.
+```
+
+#### `since_for_run(since: str | date | None, state: ReconcileState) -> date | None`
+
+```
+The first sale date to pull: ``--since`` when given, else the day after
+the stored reconciled-through date, else None (first run, nothing stored).
+```
+
+#### `sold_cards_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[SoldCard]`
+
+```
+``SoldCard`` per query row (``tcdb_sold_cards.sql``), tolerant of pandas NaNs.
+```
+
+#### `fetch_sold_cards(bq, since: date) -> list[SoldCard]`
+
+```
+Run ``tcdb_sold_cards.sql`` for sales on/after ``since``.
+```
+
+#### `guess_category(set_name: str, default: str='Baseball') -> str`
+
+```
+TCDB category from the sport named in a checklist set name, else ``default``.
+```
+
+#### `parse_ebay_title(title: str) -> tuple[str, str, str]`
+
+```
+Year, card number and the player's last name from a listing title such as
+``2024 Topps Heritage - Jackson Chourio #632 Brewers (RC)``: the number is
+what follows ``#``, the last name the word before it (skipping Jr./II).
+Empty strings for whatever cannot be read.
+```
+
+#### `search_query_for(card: SoldCard, category: str) -> AdvancedSearchQuery`
+
+```
+Year + card number + first name, like ``tcdb-add`` (the set is left out:
+TCDB reads a leading ``-`` as an exclusion and set names rarely agree).
+A card whose SKU matched no checklist row is searched from its eBay title
+instead (year, number, last name), as a starting point to refine.
+```
+
+#### `card_tokens(card: SoldCard) -> set[str]`
+
+```
+Words that identify the sold card: set, subset, parallel and player
+(the eBay title, minus its ``#number``, when the SKU matched nothing).
+```
+
+#### `result_tokens(result: TcdbSearchResult) -> set[str]`
+
+```
+Words of a TCDB title, minus the ``#number`` (the search already fixed it).
+```
+
+#### `class Candidate`
+
+**Fields**
+
+```
+result: TcdbSearchResult
+score: float
+```
+
+#### `rank_candidates(card: SoldCard, results: Iterable[TcdbSearchResult]) -> list[Candidate]`
+
+```
+Results scored by how many words they share with the sold card, best first.
+A base card and its parallels all contain the base words, so the extra
+parallel words are what separate them.
+```
+
+#### `suggest(ranked: list[Candidate]) -> TcdbSearchResult | None`
+
+```
+The one result to star: a clear best (strictly ahead of the runner-up)
+scoring at least ``SUGGEST_MIN_SCORE``. None when it is anyone's guess.
+```
+
+#### `class ReconcileCommand`
+
+```
+One parsed line of session input.
+```
+
+**Fields**
+
+```
+kind: str
+index: int | None = None
+updates: dict[str, str] = field(default_factory=dict)
+```
+
+#### `parse_reconcile_command(line: str) -> ReconcileCommand`
+
+```
+Turn a line of input into a ``ReconcileCommand``. Raises ``ValueError``
+for anything it cannot read.
+```
+
+#### `parse_count(line: str, default: int) -> int | str`
+
+```
+Answer to a "how many" prompt: a whole number, ``default`` on Enter,
+or the words ``skip`` / ``quit``. Raises ``ValueError`` otherwise.
+```
+
+#### `reconcile_one(browser, card: SoldCard, *, category: str, position: str='', input_fn: Callable[[str], str]=input, console: Console) -> ReconcileEntry | None`
+
+```
+Search TCDB for one sold card and act on the user's decision.
+Returns the ledger entry, or None when the user quits.
+```
+
+#### `run_tcdb_reconcile(*, since: str | None=None, dry_run: bool=False, limit: int | None=None, category: str | None=None, headless: bool=False, profile_dir: str | Path | None=None, input_fn: Callable[[str], str]=input, console: Console | None=None, bq=None, today: date | None=None) -> int`
+
+```
+Reconcile sales since the stored date (or ``since``) against TCDB.
+Returns a process exit code.
 ```
 
 ---

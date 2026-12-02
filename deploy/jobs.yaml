@@ -115,6 +115,19 @@ jobs:
     description: Sync watch list items (with item details) into GCS/BigQuery.
     schedule: "30 4 * * *"
 
+  # Buyer side: every order this account placed in the last 90 days (Trading
+  # GetOrders, OrderRole=Buyer) -> ebay.purchases, then ebay.purchases_current
+  # keeps the latest copy of each line. eBay never returns an order older than
+  # 90 days, so this has to run at least that often or purchases fall out of
+  # reach for good; daily also catches shipping/delivery/refund updates. One
+  # or two GetOrders calls a run.
+  - name: sync-purchases
+    run: sync-purchases
+    description: Sync eBay purchases (orders placed as buyer) into GCS/BigQuery.
+    schedule: "45 4 * * *"
+    timeout: 600s
+    memory: 512Mi
+
   # Windows calls this task end_oos_listings; Cloud Run names must be
   # lowercase letters, digits and hyphens.
   - name: end-oos-listings

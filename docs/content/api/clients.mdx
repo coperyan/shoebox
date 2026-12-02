@@ -109,16 +109,43 @@ Patch uc's ``Patcher`` for an arm64 Mac. Returns True if it is patched.
 
 [Source](https://github.com/coperyan/shoebox/blob/main/shoebox/clients/cloud_run.py)
 
-Start a Cloud Run job execution (the API kicking off ``create-listings``).
+Start Cloud Run job executions and read back the latest one.
 
 ```
-Uses the Cloud Run Admin API v2 through the discovery client that the
-Google Calendar integration already depends on, so no extra library. The
+The API uses this to kick off ``create-listings``, and the Slack Home tab
+(``api/slack_home.py``) to start a job from a button and show how its last
+run went. Uses the Cloud Run Admin API v2 through the discovery client that
+the Google Calendar integration already depends on, so no extra library. The
 caller's identity needs ``run.jobs.run`` on the job (``roles/run.invoker``,
-granted by ``bindings:`` in deploy/jobs.yaml).
+granted by ``bindings:`` in deploy/jobs.yaml), plus ``run.executions.list``
+(``roles/run.viewer``) for ``latest_execution``.
 ```
 
 #### `class CloudRunError(RuntimeError)`
+
+#### `class Execution`
+
+```
+One job execution, reduced to what a status line needs.
+```
+
+**Fields**
+
+```
+name: str
+state: str
+created_at: datetime | None
+started_at: datetime | None
+completed_at: datetime | None
+log_uri: str | None = None
+```
+
+##### `classmethod from_api(execution: dict[str, Any]) -> Execution`
+
+```
+Build from a v2 ``Execution`` resource. The API leaves zero counts
+out, and an execution has no ``completionTime`` until it ends.
+```
 
 #### `class CloudRunJobs`
 
@@ -126,6 +153,13 @@ granted by ``bindings:`` in deploy/jobs.yaml).
 
 ```
 Start one execution; returns its name when the API reports it.
+```
+
+##### `latest_execution(name: str) -> Execution | None`
+
+```
+The job's newest execution, or None if it has never run. The API
+lists executions newest first, so one is enough.
 ```
 
 ---
@@ -619,7 +653,7 @@ REST pipelines, so no Auth'n'Auth token is involved.
 Requires the ``sell.stores`` OAuth scope on a token from the authorization
 code grant flow. A token without it fails with HTTP 403 / errorId 1100 /
 domain ACCESS; scopes are fixed at consent time, so the user token has to be
-re-minted after adding the scope (see docs/setup.md and
+re-minted after adding the scope (see docs/content/guides/setup.mdx and
 scripts/refresh_ebay_token.py).
 
 Note the calls here bypass the generated ``sell_stores_*`` wrappers: in
@@ -790,9 +824,10 @@ Lightweight eBay Trading API (XML) client.
 
 Covers the seller workflows that have no Sell REST equivalent: listing
 sweeps with item specifics (GetItem), active/scheduled lists
-(GetMyeBaySelling), the account's buyer-side watch list (GetMyeBayBuying),
-ending listings (EndItem), and revising listings that were not created
-through the Inventory API (ReviseFixedPriceItem).
+(GetMyeBaySelling), the account's buyer-side watch list (GetMyeBayBuying)
+and purchases (GetOrders as buyer), ending listings (EndItem), and
+revising listings that were not created through the Inventory API
+(ReviseFixedPriceItem).
 
 Authenticates with an Auth'n'Auth user token read from ``token_path``
 (``{"token": "..."}``). Uses xmltodict for response parsing so downstream
@@ -896,6 +931,30 @@ Every listing on the authenticated account's watch list, flattened.
 One dict per listing with item_id, title, seller, price, bid_count,
 time_left, end_time, view_item_url, and so on. Sorted by end time
 (soonest first) unless ``sort`` says otherwise.
+```
+
+##### `get_purchase_orders(*, days: int=BUYER_ORDER_MAX_DAYS, entries_per_page: int=_GET_ORDERS_MAX_PAGE_SIZE, now: datetime | None=None, site_id: str='0', compatibility_level: str='1259') -> list[dict[str, Any]]`
+
+```
+Raw ``Order`` nodes for every order this account placed as a *buyer*.
+
+GetOrders with ``OrderRole=Buyer``, over orders created in the last
+``days`` days (at most 90, eBay's hard limit). Cancelled orders are
+included; their ``OrderStatus`` says so. The nodes are xmltodict dicts
+exactly as eBay sent them; ``get_purchases`` flattens them to one row
+per line item.
+```
+
+##### `get_purchases(*, days: int=BUYER_ORDER_MAX_DAYS, now: datetime | None=None, site_id: str='0', compatibility_level: str='1259') -> list[dict[str, Any]]`
+
+```
+Every card this account bought in the last ``days`` days (max 90), one dict per line item.
+
+Each row carries the line (item, title, price, quantity, its share of
+shipping and tax, tracking, delivery) and its order (order id, seller,
+status, totals). Values are eBay's strings, unconverted, apart from
+``order_refund_amount`` (summed here). The buyer's own address, email
+and phone are left out.
 ```
 
 ##### `end_listing(item_id: str, *, ending_reason: str='NotAvailable', site_id: str='0', compatibility_level: str='1259') -> dict[str, Any]`
@@ -1559,6 +1618,26 @@ directly: waits for the ``#colDiv`` collection box to load, clicks
 ``#quickAddBtn`` (or ``.addAnotherBtn`` for an extra copy), and watches
 the ``CollectionAdd*_ajax.cfm`` request the click makes. A card that is
 already in the collection is skipped unless ``allow_duplicate``.
+```
+
+##### `inspect_collection(card_url: str, *, timeout_s: float=20, poll_s: float=0.25) -> CollectionInspection`
+
+```
+Open a ViewCard.cfm page and read its collection box (owned? how many?)
+without clicking anything.
+```
+
+##### `remove_from_collection(card_url: str, *, copies: int=1, timeout_s: float=20, poll_s: float=0.25) -> CollectionRemoveResult`
+
+```
+Open a ViewCard.cfm page and remove ``copies`` copies of the card from
+the collection it shows.
+
+Same approach as ``add_to_collection``: click the collection box's own
+``.removeBtn`` (once per copy) and watch the ``CollectionRemove_ajax.cfm``
+request each click makes, waiting for the box to re-render in between.
+Stops early when the box stops offering Remove (the last copy is gone)
+or fails to re-render, so a stale box is never clicked twice.
 ```
 
 ---
