@@ -140,6 +140,15 @@ defaults:
   # many bids so far.
   ending_within: null
   max_bid_count: null
+
+  # Price drops: re-post a Buy It Now listing this search already posted once
+  # its price is this many percent below the posted price, to
+  # price_drop_channel. price_drop_sweep_every adds a deeper re-pricing fetch
+  # (price_drop_sweep_max_results) so drops on older listings are seen too.
+  price_drop_pct: null
+  price_drop_channel: null
+  price_drop_sweep_every: null
+  price_drop_sweep_max_results: 1000
   seller_min_feedback_score: null
   # Ceiling on price + cheapest shipping (eBay filters those independently).
   max_total_price: null

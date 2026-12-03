@@ -134,6 +134,8 @@ class SearchRunState:
     # How many items the seed recorded. Compared against the live cache size to
     # detect a lost seen-file -- see SearchStateStore.cache_was_lost.
     seed_count: int = 0
+    # Last deep price-drop sweep (price_drop_sweep_every).
+    last_sweep_at: datetime | None = None
 
     def to_json(self) -> dict:
         return {
@@ -143,6 +145,7 @@ class SearchRunState:
             "last_error": self.last_error,
             "last_new_count": self.last_new_count,
             "seed_count": self.seed_count,
+            "last_sweep_at": _iso(self.last_sweep_at),
         }
 
     @classmethod
@@ -154,6 +157,7 @@ class SearchRunState:
             last_error=raw.get("last_error"),
             last_new_count=int(raw.get("last_new_count") or 0),
             seed_count=int(raw.get("seed_count") or 0),
+            last_sweep_at=_parse_dt(raw.get("last_sweep_at")),
         )
 
 
@@ -276,6 +280,7 @@ class SearchStateStore:
         new_count: int = 0,
         seeded_at: datetime | None | object = UNCHANGED,
         seed_count: int | None | object = UNCHANGED,
+        swept_at: datetime | None | object = UNCHANGED,
     ) -> None:
         """Record a run. ``seeded_at``/``seed_count`` keep their previous value
         unless passed; passing ``None`` explicitly *clears* them (a reseed must
@@ -290,6 +295,7 @@ class SearchStateStore:
             last_error=(error[:500] if error else None),
             last_new_count=new_count,
             seed_count=previous.seed_count if seed_count is UNCHANGED else seed_count,
+            last_sweep_at=previous.last_sweep_at if swept_at is UNCHANGED else swept_at,
         )
         self.save_state(state)
 

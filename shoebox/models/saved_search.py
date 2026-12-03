@@ -218,6 +218,18 @@ class SearchDefaults(_ConfigModel):
     seller_min_feedback_score: int | None = None
     max_total_price: Decimal | None = None
 
+    # Price drops: a Buy It Now listing this search already posted whose price
+    # has since fallen at least this many percent is posted to
+    # price_drop_channel (alias or ID). Each run re-reads only the newest
+    # max_results listings, so price_drop_sweep_every adds a deeper fetch
+    # (price_drop_sweep_max_results) every so often to catch drops on older
+    # listings -- used only to re-price listings already posted, never to post
+    # new ones.
+    price_drop_pct: int | None = Field(default=None, ge=1, le=99)
+    price_drop_channel: str | None = None
+    price_drop_sweep_every: Interval | None = None
+    price_drop_sweep_max_results: int = Field(default=1000, ge=1)
+
     prune_seen_after_days: int = Field(default=90, ge=1)
 
     @field_validator("category_ids")
@@ -282,6 +294,11 @@ class SavedSearch(_ConfigModel):
     max_bid_count: int | None = Field(default=None, ge=0)
     seller_min_feedback_score: int | None = None
     max_total_price: Decimal | None = None
+
+    price_drop_pct: int | None = Field(default=None, ge=1, le=99)
+    price_drop_channel: str | None = None
+    price_drop_sweep_every: Interval | None = None
+    price_drop_sweep_max_results: int | None = Field(default=None, ge=1)
 
     prune_seen_after_days: int | None = Field(default=None, ge=1)
 
@@ -360,6 +377,11 @@ class ResolvedSearch(_ConfigModel):
     seller_min_feedback_score: int | None
     max_total_price: Decimal | None
 
+    price_drop_pct: int | None
+    price_drop_channel: str | None
+    price_drop_sweep_every: timedelta | None
+    price_drop_sweep_max_results: int
+
     prune_seen_after_days: int
 
     @model_validator(mode="after")
@@ -397,6 +419,21 @@ class ResolvedSearch(_ConfigModel):
             raise ValueError(f"{where}: at most {MAX_EXCLUDE_SELLERS} entries in 'exclude_sellers'")
         if self.sellers and self.exclude_sellers:
             raise ValueError(f"{where}: 'sellers' and 'exclude_sellers' are mutually exclusive")
+
+        if self.price_drop_pct is not None and not self.price_drop_channel:
+            raise ValueError(
+                f"{where}: 'price_drop_pct' needs a 'price_drop_channel' to post the drops to"
+            )
+        if self.price_drop_sweep_every is not None and self.price_drop_pct is None:
+            raise ValueError(
+                f"{where}: 'price_drop_sweep_every' only re-prices listings for price-drop "
+                "alerts, so it needs 'price_drop_pct'"
+            )
+        if self.price_drop_pct is not None and self.price_drop_sweep_max_results < self.max_results:
+            raise ValueError(
+                f"{where}: price_drop_sweep_max_results ({self.price_drop_sweep_max_results}) "
+                f"must be >= max_results ({self.max_results})"
+            )
 
         if self.ending_within is not None and "AUCTION" not in self.buying_options:
             raise ValueError(
@@ -519,6 +556,7 @@ class SearchesFile(_ConfigModel):
             # Aliases are resolved here so ResolvedSearch.channel is always a
             # concrete ID -- nothing downstream needs to know aliases exist.
             merged["channel"] = self.resolve_channel(merged["channel"])
+            merged["price_drop_channel"] = self.resolve_channel(merged["price_drop_channel"])
             out.append(ResolvedSearch(**merged))
         return out
 

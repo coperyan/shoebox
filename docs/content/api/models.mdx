@@ -941,6 +941,10 @@ ending_within: Interval | None = None
 max_bid_count: int | None = Field(default=None, ge=0)
 seller_min_feedback_score: int | None = None
 max_total_price: Decimal | None = None
+price_drop_pct: int | None = Field(default=None, ge=1, le=99)
+price_drop_channel: str | None = None
+price_drop_sweep_every: Interval | None = None
+price_drop_sweep_max_results: int = Field(default=1000, ge=1)
 prune_seen_after_days: int = Field(default=90, ge=1)
 ```
 
@@ -988,6 +992,10 @@ ending_within: Interval | None = None
 max_bid_count: int | None = Field(default=None, ge=0)
 seller_min_feedback_score: int | None = None
 max_total_price: Decimal | None = None
+price_drop_pct: int | None = Field(default=None, ge=1, le=99)
+price_drop_channel: str | None = None
+price_drop_sweep_every: Interval | None = None
+price_drop_sweep_max_results: int | None = Field(default=None, ge=1)
 prune_seen_after_days: int | None = Field(default=None, ge=1)
 ```
 
@@ -1035,6 +1043,10 @@ ending_within: timedelta | None
 max_bid_count: int | None
 seller_min_feedback_score: int | None
 max_total_price: Decimal | None
+price_drop_pct: int | None
+price_drop_channel: str | None
+price_drop_sweep_every: timedelta | None
+price_drop_sweep_max_results: int
 prune_seen_after_days: int
 ```
 
@@ -1125,6 +1137,7 @@ last_price_currency: str | None = None
 title: str | None = None
 notified: bool = False
 deferred: bool = False
+alerted_price: Decimal | None = None
 ```
 
 #### `class SearchHit(Model)`

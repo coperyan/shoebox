@@ -527,6 +527,45 @@ matches in the channel — see
 **Failure summary**, posted only when something went wrong, plus a separate
 "bad config" message if the YAML fails to load (under cron nobody reads the log).
 
+### Price drops
+
+With `price_drop_pct` set, a Buy It Now listing the search already posted is
+posted again — to `price_drop_channel`, not the search's own channel — once its
+price is at least that many percent below the price it was posted at:
+
+```text
+📉 s1 — 1 price drop
+down 15% or more since posted
+
+📉 ~$100.00~ → *$80.00* (−20%)
+2014 Topps Chrome Buster Posey Gold Refractor /50
+…
+```
+
+```yaml
+price_drop_pct: 15              # 1-99
+price_drop_channel: price_drops # alias or ID
+price_drop_sweep_every: 6h      # optional: re-price older listings too
+price_drop_sweep_max_results: 1000
+```
+
+- **The baseline is the posted price**, kept per listing as `alerted_price` in
+  the seen cache. Small markdowns add up: $100 → $95 → $90 → $85 posts at $85.
+  After a drop posts, its new price is the baseline, so a further 15% posts again.
+- **Only listings that were posted** (as new, or as a drop). Seeded, over-cap and
+  aspect-rejected listings never were, so they never alert. Auctions are left
+  out: their price only rises.
+- **Coverage.** A run re-reads only its newest `max_results` listings, so a
+  drop on an older one goes unseen. `price_drop_sweep_every` makes one run in
+  that interval fetch `price_drop_sweep_max_results` instead (5 Browse calls
+  for 1000), used only to re-price listings already posted. Anything deeper
+  that was never seen is still not posted, so a sweep can't dump a widened
+  search's backlog into the channel.
+- `max_notify` caps drops per run as well; the rest keep their baseline and post
+  next run. Each posted drop is a `PRICE_DROP` row in `ebay.search_hits`.
+- Seen caches written before this feature have no `alerted_price`; for a posted
+  listing the previous refresh's price stands in until the next drop posts.
+
 ---
 
 ## State, dedup and seeding

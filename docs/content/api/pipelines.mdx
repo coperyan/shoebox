@@ -1268,10 +1268,16 @@ Slack IDs are already path-safe; the sanitize is for a hand-set channel
 value, since this becomes a filename.
 ```
 
-#### `run_one_search(search: ResolvedSearch, *, store: SearchStateStore, run_id: str, now: datetime, fetch: FetchFn, post: PostFn, channel: str, seed: bool, verify: VerifyFn=_default_verify, notify_seed: bool=False, dry_run: bool=False, pacing_seconds: float=SLACK_PACING_SECONDS) -> SearchRunResult`
+#### `run_one_search(search: ResolvedSearch, *, store: SearchStateStore, run_id: str, now: datetime, fetch: FetchFn, post: PostFn, channel: str, seed: bool, verify: VerifyFn=_default_verify, notify_seed: bool=False, dry_run: bool=False, pacing_seconds: float=SLACK_PACING_SECONDS, sweep: bool=False) -> SearchRunResult`
 
 ```
 Fetch, filter, diff against the seen cache, alert, and commit.
+
+``sweep`` fetches ``price_drop_sweep_max_results`` instead of
+``max_results`` so older listings get re-priced for price-drop alerts. New
+listings are still only taken from the newest ``max_results``: anything
+further back that was never seen (listed before a config change widened the
+search, say) stays unposted, exactly as without the sweep.
 ```
 
 #### `seen_refresh(items: list[ItemSummary], seen: dict[str, SeenEntry]) -> list[ItemSummary]`

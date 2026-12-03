@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Saved searches: price-drop alerts.** `price_drop_pct` re-posts a Buy It
+  Now listing the search already posted, to `price_drop_channel`, once its
+  price is that many percent below the price it was posted at
+  (`📉 ~$100.00~ → *$80.00* (−20%)`). The baseline is a new
+  `SeenEntry.alerted_price`, so small markdowns add up and a posted drop
+  becomes the next baseline. `price_drop_sweep_every` /
+  `price_drop_sweep_max_results` make an occasional run fetch deeper to
+  re-price older listings, without posting older never-seen ones. Drops are
+  `PRICE_DROP` rows in `ebay.search_hits`.
+
 - **Saved searches: auctions ending soon.** `ending_within` (e.g. `4h`) adds
   eBay's `itemEndDate` filter relative to each run, and `max_bid_count` drops
   auctions with more bids so far, so a search can watch for auctions about to

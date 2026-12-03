@@ -19,9 +19,11 @@ from pydantic import Field
 from .common import Model, utc_now
 from .ebay.item_summary import ItemSummary
 
-# The only hit type in v1. Price-drop and ending-soon alerts would add values
-# here rather than change the schema.
+# hit_type values. Ending-soon watches are ordinary searches, so their hits are
+# NEW_LISTING in their own channel.
 HIT_TYPE_NEW_LISTING = "NEW_LISTING"
+# A listing already posted, posted again because its price fell.
+HIT_TYPE_PRICE_DROP = "PRICE_DROP"
 
 
 def build_cache_key(search_name: str, item_id: str) -> str:
@@ -46,6 +48,10 @@ class SeenEntry(Model):
     # True while an image-less new listing is held for one interval (see
     # defer_missing_image). deferred and not notified => alert on next sighting.
     deferred: bool = False
+    # The price the listing was last posted at (new-listing alert or price
+    # drop): the baseline a price drop is measured against. None for entries
+    # written before price drops existed; the first refresh backfills it.
+    alerted_price: Decimal | None = None
 
     @property
     def cache_key(self) -> str:
@@ -104,6 +110,7 @@ class SearchHit(Model):
         notified_at: datetime | None = None,
         slack_channel: str | None = None,
         slack_parent_ts: str | None = None,
+        hit_type: str = HIT_TYPE_NEW_LISTING,
     ) -> SearchHit:
         # Imported here to avoid a transforms -> models -> transforms cycle.
         from ..transforms.search_filters import cheapest_shipping
@@ -115,6 +122,7 @@ class SearchHit(Model):
             search_name=search_name,
             item_id=item_id,
             cache_key=build_cache_key(search_name, item_id),
+            hit_type=hit_type,
             hit_at=hit_at,
             first_seen_at=first_seen_at or hit_at,
             is_seed=is_seed,

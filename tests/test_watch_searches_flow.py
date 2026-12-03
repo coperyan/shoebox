@@ -4,8 +4,12 @@ No mocking library: run_one_search / watch_searches take ``fetch`` and ``post``
 callables, so a plain local function plus tmp_path covers the whole flow.
 """
 
+import json
 import shutil
 import subprocess
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 import yaml
@@ -1098,3 +1102,198 @@ class TestAspectVerification:
         )
         assert results[0].new_count == 0
         assert post.items == []
+
+
+DROPS = "C0DROPS99"
+
+
+class TestPriceDrops:
+    """A posted Buy It Now listing whose price falls >= price_drop_pct since it
+    was posted is posted again to price_drop_channel."""
+
+    def path(self, searches_yaml, **overrides):
+        kw = dict(price_drop_pct=15, price_drop_channel=DROPS)
+        kw.update(overrides)
+        return searches_yaml(**kw)
+
+    def posted(self, path, store, price="100.00"):
+        """Seed empty, then post listing 'a' as new at ``price``."""
+        run(path, store, [], Recorder())
+        run(path, store, [item("a", price=price)], Recorder(), force=True)
+
+    def drops(self, post):
+        return [p for p in post.posts if p[0] == DROPS]
+
+    def test_a_big_enough_drop_posts_to_the_drop_channel(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+
+        post = Recorder()
+        results = run(path, store, [item("a", price="80.00")], post, force=True)
+
+        header, message = self.drops(post)
+        assert header[1].startswith("*📉 s1* — 1 price drop")
+        assert message[1].startswith("📉 ~$100.00~ → *$80.00* (−20%)")
+        assert "📉 ~$100.00~" in message[4][0]["text"]["text"]  # the photo block's text too
+        assert results[0].price_drops == 1
+        assert all(p[0] == DROPS for p in post.posts)  # nothing in the search channel
+
+    def test_a_small_drop_does_not_post(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+        post = Recorder()
+        run(path, store, [item("a", price="90.00")], post, force=True)
+        assert post.posts == []
+
+    def test_small_drops_add_up_against_the_posted_price(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+        for price in ("95.00", "90.00"):
+            post = Recorder()
+            run(path, store, [item("a", price=price)], post, force=True)
+            assert post.posts == []
+        post = Recorder()
+        run(path, store, [item("a", price="85.00")], post, force=True)
+        assert len(self.drops(post)) == 2
+
+    def test_a_drop_posts_once_then_rebaselines(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+        run(path, store, [item("a", price="80.00")], Recorder(), force=True)
+
+        again = Recorder()
+        run(path, store, [item("a", price="80.00")], again, force=True)
+        assert again.posts == []
+        assert store.load_seen(SCOPE)["a"].alerted_price == Decimal("80.00")
+
+        further = Recorder()
+        run(path, store, [item("a", price="60.00")], further, force=True)
+        assert "~$80.00~ → *$60.00* (−25%)" in self.drops(further)[1][1]
+
+    def test_never_posted_listings_do_not_alert(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        run(path, store, [item("a", price="100.00")], Recorder())  # silent seed
+        post = Recorder()
+        run(path, store, [item("a", price="10.00")], post, force=True)
+        assert post.posts == []
+
+    def test_auctions_are_left_out(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+        auction = item("a", price="10.00").model_copy(update={"buying_options": ["AUCTION"]})
+        post = Recorder()
+        run(path, store, [auction], post, force=True)
+        assert post.posts == []
+
+    def test_off_without_price_drop_pct(self, searches_yaml, store):
+        path = searches_yaml()
+        self.posted(path, store)
+        post = Recorder()
+        run(path, store, [item("a", price="10.00")], post, force=True)
+        assert post.posts == []
+
+    def test_entries_from_before_price_drops_use_their_last_price(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+        legacy = store.load_seen(SCOPE)["a"].model_copy(update={"alerted_price": None})
+        store.append_seen(SCOPE, [legacy])
+
+        post = Recorder()
+        run(path, store, [item("a", price="80.00")], post, force=True)
+        assert "~$100.00~ → *$80.00*" in self.drops(post)[1][1]
+
+    def test_drops_and_new_listings_in_one_run(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+        post = Recorder()
+        run(path, store, [item("b"), item("a", price="50.00")], post, force=True)
+        assert len(self.drops(post)) == 2
+        assert [p[0] for p in post.posts].count(SCOPE) == 2  # header + listing b
+
+    def test_drop_is_logged_as_a_price_drop_hit(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+        store.clear_hits()
+        run(path, store, [item("a", price="80.00")], Recorder(), force=True)
+        hits = [json.loads(line) for line in store.hits_path.read_text().splitlines()]
+        assert [h["hit_type"] for h in hits] == ["PRICE_DROP"]
+        assert hits[0]["slack_channel"] == DROPS
+
+    def test_dry_run_posts_nothing_and_keeps_the_baseline(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        self.posted(path, store)
+        post = Recorder()
+        run(path, store, [item("a", price="80.00")], post, force=True, dry_run=True)
+        assert post.posts == []
+        assert store.load_seen(SCOPE)["a"].alerted_price == Decimal("100.00")
+
+    def test_price_drop_pct_needs_a_channel(self, searches_yaml, store):
+        with pytest.raises(ValidationError, match="needs a 'price_drop_channel'"):
+            run(searches_yaml(price_drop_pct=15), store, [], Recorder(), list_only=True)
+
+
+class TestPriceDropSweep:
+    """Each run reads only the newest max_results; a sweep reads deeper so
+    drops on older posted listings are seen, without posting old unseen ones."""
+
+    def path(self, searches_yaml):
+        return searches_yaml(
+            max_results=2,
+            seed_max_results=2,
+            price_drop_pct=15,
+            price_drop_channel=DROPS,
+            price_drop_sweep_every="6h",
+            price_drop_sweep_max_results=5,
+        )
+
+    def test_sweep_reprices_older_listings_but_posts_no_old_unseen_ones(self, searches_yaml, store):
+        path = self.path(searches_yaml)
+        run(path, store, [], Recorder())  # seed (no sweep on a seed)
+        run(path, store, [item("old", price="100.00")], Recorder(), force=True)  # posted
+        # That first normal run swept too (never swept before); make the next due.
+        state = store.load_state()
+        state["s1"] = replace(
+            state["s1"], last_sweep_at=state["s1"].last_sweep_at - timedelta(hours=7)
+        )
+        store.save_state(state)
+
+        limits: list[int] = []
+        catalog = [item("n1"), item("n2"), item("old", price="70.00"), item("unseen")]
+
+        def fetch(search, limit):
+            limits.append(limit)
+            return catalog[:limit]
+
+        post = Recorder()
+        results = watch_searches(
+            config_path=path,
+            store=store,
+            fetch=fetch,
+            post=post,
+            flush=False,
+            pacing_seconds=0,
+            force=True,
+        )
+        assert limits == [5]
+        assert results[0].swept
+        alerted = {i for i, e in store.load_seen(SCOPE).items() if e.notified}
+        assert {"n1", "n2", "old"} <= alerted
+        assert "unseen" not in store.load_seen(SCOPE)  # beyond the window: untouched
+        assert len([p for p in post.posts if p[0] == DROPS]) == 2  # drop header + 'old'
+        assert store.load_state()["s1"].last_sweep_at is not None
+
+        limits.clear()
+        watch_searches(
+            config_path=path,
+            store=store,
+            fetch=fetch,
+            post=Recorder(),
+            flush=False,
+            pacing_seconds=0,
+            force=True,
+        )
+        assert limits == [2]  # not due again for 6h
+
+    def test_sweep_settings_need_price_drop_pct(self, searches_yaml, store):
+        with pytest.raises(ValidationError, match="needs 'price_drop_pct'"):
+            run(searches_yaml(price_drop_sweep_every="6h"), store, [], Recorder(), list_only=True)
