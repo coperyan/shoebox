@@ -349,12 +349,15 @@ eBay ISO time -> a date Slack shows in the viewer's timezone.
 ``$28.78 paid · $25.00 card + $1.25 shipping + $2.53 tax`` (what the card cost).
 ```
 
-#### `tcdb_search_url(title: str) -> str | None`
+#### `tcdb_search_url(title: str) -> str`
 
 ```
-A TCDB advanced search on the title's year and card number, or None when
-the title has neither. The player name is left out: seller titles put it
-on either side of the number, and a wrong name finds nothing.
+A TCDB advanced search for the title, so every purchase has one.
+
+Searches on the year (leading, else the first one anywhere) and the
+``#number``, whichever the title has; with neither, the blank advanced
+search form. The player name is left out: seller titles put it on either
+side of the number, and a wrong name finds nothing.
 ```
 
 #### `button_ref(p: dict[str, Any]) -> str`

@@ -37,7 +37,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from shoebox.models.tcdb import AdvancedSearchQuery
+from shoebox.models.tcdb import TCDB_BASE_URL, AdvancedSearchQuery
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,9 @@ SKIP_REFUNDED = "refunded"
 SKIP_DELIVERED = "already delivered when alerts started"
 
 _YEAR_RE = re.compile(r"^\s*(\d{4})\b")
+# A year anywhere else ("Barry Bonds 1987 Topps"); "/2005" and "#2005" are serials
+# and card numbers, not years.
+_ANY_YEAR_RE = re.compile(r"(?<![\d/#'])((?:19|20)\d{2})(?!\d)")
 # The first "#<number>" in the title; "#'d/25" style serial marks are not numbers.
 _CARD_NUMBER_RE = re.compile(r"#\s*([A-Za-z0-9][A-Za-z0-9.-]*)")
 _SPORT_WORDS: tuple[tuple[str, str], ...] = (
@@ -73,6 +76,8 @@ _SPORT_WORDS: tuple[tuple[str, str], ...] = (
     ("hockey", "Hockey"),
     ("soccer", "Soccer"),
 )
+# The blank advanced-search form, for titles with neither a year nor a number.
+TCDB_ADVANCED_SEARCH_URL = f"{TCDB_BASE_URL}/AdvancedSearch.cfm"
 
 
 # --------------------------------------------------------------------------- log
@@ -245,18 +250,24 @@ def price_line(p: dict[str, Any]) -> str:
     return f"*{_dollars(total)}* paid · " + " + ".join(parts)
 
 
-def tcdb_search_url(title: str) -> str | None:
-    """A TCDB advanced search on the title's year and card number, or None when
-    the title has neither. The player name is left out: seller titles put it
-    on either side of the number, and a wrong name finds nothing."""
-    year = _YEAR_RE.match(title or "")
-    number = _CARD_NUMBER_RE.search(title or "")
-    if not year or not number:
-        return None
+def tcdb_search_url(title: str) -> str:
+    """A TCDB advanced search for the title, so every purchase has one.
+
+    Searches on the year (leading, else the first one anywhere) and the
+    ``#number``, whichever the title has; with neither, the blank advanced
+    search form. The player name is left out: seller titles put it on either
+    side of the number, and a wrong name finds nothing."""
+    title = title or ""
+    year = _YEAR_RE.match(title) or _ANY_YEAR_RE.search(title)
+    number = _CARD_NUMBER_RE.search(title)
+    if not year and not number:
+        return TCDB_ADVANCED_SEARCH_URL
     lowered = title.casefold()
     category = next((cat for word, cat in _SPORT_WORDS if word in lowered), "Baseball")
     query = AdvancedSearchQuery(
-        category=category, year=year.group(1), card_number=number.group(1).rstrip(".-")
+        category=category,
+        year=year.group(1) if year else "",
+        card_number=number.group(1).rstrip(".-") if number else "",
     )
     return query.to_url()
 
@@ -320,17 +331,15 @@ def purchase_blocks(p: dict[str, Any], *, picture_url: str | None = None) -> lis
     if picture_url:
         section["accessory"] = {"type": "image", "image_url": picture_url, "alt_text": "card"}
 
-    elements: list[dict[str, Any]] = [_done_button(button_ref(p))]
-    search = tcdb_search_url(p.get("title") or "")
-    if search:
-        elements.append(
-            {
-                "type": "button",
-                "action_id": TCDB_LINK_ACTION_ID,
-                "text": {"type": "plain_text", "text": "Find on TCDB"},
-                "url": search,
-            }
-        )
+    elements: list[dict[str, Any]] = [
+        _done_button(button_ref(p)),
+        {
+            "type": "button",
+            "action_id": TCDB_LINK_ACTION_ID,
+            "text": {"type": "plain_text", "text": "Find on TCDB"},
+            "url": tcdb_search_url(p.get("title") or ""),
+        },
+    ]
     return [section, {"type": "actions", "block_id": ACTIONS_BLOCK_ID, "elements": elements}]
 
 

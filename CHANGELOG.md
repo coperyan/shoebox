@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`notify-purchases`: eBay purchases as Slack to-dos for TCDB.** A Cloud
   Run job every 15 minutes reads the account's purchases straight from eBay
   and posts each new one once to `slack.purchases_channel`: title and photo,
-  what the card cost, seller, date, a **Find on TCDB** search (year + card
-  number), and a **✅ Done in TCDB** button. Clicks go to `shoebox-api`
+  what the card cost, seller, date, a **Find on TCDB** advanced search on
+  every message (year + card number, whichever the title has; the blank
+  search form when it has neither), and a **✅ Done in TCDB** button. Clicks go to `shoebox-api`
   (`POST /slack/interactions`, the Shoebox Commands app, `allowed_user_ids`
   only), which logs a `handled` row and rewrites the message with who and
   when, plus **Undo**. Every post, skip and click is a row in
