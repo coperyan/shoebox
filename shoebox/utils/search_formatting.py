@@ -184,7 +184,12 @@ def format_item(
 
     price_bits: list[str] = []
     if item.is_auction and item.current_bid_decimal is not None:
-        price_bits.append(f"{_money(item.current_bid_decimal, search.currency)} (bid)")
+        bids = item.bid_count
+        if bids is None:
+            label = "bid"
+        else:
+            label = "no bids" if bids == 0 else f"{bids} bid{'s' if bids != 1 else ''}"
+        price_bits.append(f"{_money(item.current_bid_decimal, search.currency)} ({label})")
     else:
         price_bits.append(_money(item.price_decimal, search.currency))
 

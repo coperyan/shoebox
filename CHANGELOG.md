@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Saved searches: auctions ending soon.** `ending_within` (e.g. `4h`) adds
+  eBay's `itemEndDate` filter relative to each run, and `max_bid_count` drops
+  auctions with more bids so far, so a search can watch for auctions about to
+  end cheaply. `ItemSummary.bid_count` is now kept, and alerts show it next to
+  the current bid (`$12.50 (no bids)`).
+
 - **Saved searches: three new filters.** `title_exclude_regex` (Python
   regexes, compiled at load) covers exclusions a term can't express, such as
   Upper Deck only from 2011 on. `max_print_run` keeps only titles whose serial
@@ -86,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Saved searches: `max_total_price` works on auctions.** An auction's
+  search result carries its price only as `current_bid_price`, so every
+  auction used to fail the check as "price unknown".
 - **Saved searches: title terms match from the start of a word.** A term that
   starts with a letter or digit no longer matches inside a word, so
   `title_exclude: [lot]` stops dropping "Charlotte", "Framed Cloth" relics and

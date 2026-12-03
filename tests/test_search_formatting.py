@@ -309,3 +309,28 @@ class TestFormatSeedAndSummary:
         assert "2 search(es) failed" in out
         assert "`a` — boom" in out
         assert "`b` — kaput" in out
+
+
+class TestBidCount:
+    def auction(self, **overrides):
+        return item(
+            buying_options=["AUCTION"],
+            price=None,
+            current_bid_price={"value": "9.99", "currency": "USD"},
+            **overrides,
+        )
+
+    def test_no_bids(self):
+        assert "$9.99 (no bids)" in format_item(self.auction(bid_count=0), resolve())
+
+    def test_one_bid(self):
+        assert "$9.99 (1 bid)" in format_item(self.auction(bid_count=1), resolve())
+
+    def test_several_bids(self):
+        assert "$9.99 (3 bids)" in format_item(self.auction(bid_count=3), resolve())
+
+    def test_unknown_count_keeps_the_old_label(self):
+        assert "$9.99 (bid)" in format_item(self.auction(), resolve())
+
+    def test_parsed_from_the_api_payload(self):
+        assert ItemSummary.from_api({"item_id": "v1|1|0", "bid_count": 2}).bid_count == 2

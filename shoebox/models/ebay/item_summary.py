@@ -71,6 +71,8 @@ class ItemSummary(Model):
     # depend on our own seen-cache.
     item_origin_date: str | None = None
     current_bid_price: ItemPrice | None = None
+    # Auctions only; eBay sends 0 for an auction nobody has bid on yet.
+    bid_count: int | None = None
     shipping_options: list[ShippingCost] = Field(default_factory=list)
     epid: str | None = None
     item_group_href: str | None = None

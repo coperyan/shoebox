@@ -135,6 +135,11 @@ defaults:
   title_must_include_any: []
   # Only titles showing a serial at or below this print run (1/1, /5, #'d to 10).
   max_print_run: null
+  # Auction watches: only listings ending within this long (e.g. 4h; sent to
+  # eBay as itemEndDate, needs AUCTION in buying_options) and with at most this
+  # many bids so far.
+  ending_within: null
+  max_bid_count: null
   seller_min_feedback_score: null
   # Ceiling on price + cheapest shipping (eBay filters those independently).
   max_total_price: null

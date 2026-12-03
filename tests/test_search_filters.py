@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -626,3 +627,59 @@ class TestAspectValueRequires:
     def test_needs_verify_aspects(self):
         with pytest.raises(ValidationError, match="needs verify_aspects: true"):
             self.search(verify_aspects=False)
+
+
+class TestEndingSoonAuctions:
+    NOW = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
+
+    def search(self, **overrides):
+        kw = dict(buying_options=["AUCTION"], ending_within="4h", max_bid_count=2)
+        kw.update(overrides)
+        return resolve(**kw)
+
+    def auction(self, bids, **overrides):
+        return item(
+            buying_options=["AUCTION"],
+            price=None,
+            current_bid_price={"value": "12.50", "currency": "USD"},
+            bid_count=bids,
+            **overrides,
+        )
+
+    def test_end_date_clause_is_relative_to_now(self):
+        f = build_browse_filter(self.search(), now=self.NOW)
+        assert "itemEndDate:[..2026-12-03T14:00:00Z]" in f.split(",")
+
+    def test_end_date_clause_converts_to_utc(self):
+        pacific = datetime(2026, 12, 3, 2, 0, tzinfo=timezone(timedelta(hours=-8)))
+        assert "itemEndDate:[..2026-12-03T14:00:00Z]" in build_browse_filter(
+            self.search(), now=pacific
+        )
+
+    def test_no_end_date_clause_by_default(self):
+        assert "itemEndDate" not in build_browse_filter(resolve(), now=self.NOW)
+
+    def test_ending_within_needs_auctions(self):
+        with pytest.raises(ValidationError, match="must include AUCTION"):
+            resolve(buying_options=["FIXED_PRICE"], ending_within="4h")
+
+    @pytest.mark.parametrize("bids, passes", [(0, True), (2, True), (3, False), (None, True)])
+    def test_bid_cap(self, bids, passes):
+        assert passes_post_filters(self.auction(bids), self.search()) is passes
+
+    def test_bid_cap_reason(self):
+        assert rejection_reason(self.auction(5), self.search()) == "max_bid_count: 5 bids > 2"
+
+    def test_bid_cap_ignores_buy_it_now(self):
+        search = self.search(buying_options=["AUCTION", "FIXED_PRICE"])
+        assert passes_post_filters(item(bid_count=9), search)
+
+    def test_max_bid_count_cannot_be_negative(self):
+        with pytest.raises(ValidationError):
+            resolve(max_bid_count=-1)
+
+    def test_max_total_price_reads_an_auctions_current_bid(self):
+        # Auction summaries carry no 'price', only current_bid_price; this
+        # used to reject every auction as "price unknown".
+        assert passes_post_filters(self.auction(0), resolve(max_total_price=20))
+        assert not passes_post_filters(self.auction(0), resolve(max_total_price=10))
