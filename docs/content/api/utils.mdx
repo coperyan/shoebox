@@ -349,6 +349,18 @@ when Slack rejects an image block because it couldn't download the photo.
 Render a listing as a photo-carrying message, or fall back to unfurling.
 ```
 
+#### `format_price_drop(was: Decimal, now_price: Decimal, currency: str) -> str`
+
+```
+``📉 ~$24.99~ → *$19.99* (−20%)``: the old price struck through.
+```
+
+#### `build_price_drop_message(item: ItemSummary, search: ResolvedSearch, *, was: Decimal, now: datetime | None=None) -> ItemMessage`
+
+```
+A listing message with the drop as its first line.
+```
+
 #### `format_overflow(total_new: int, shown: int, search: ResolvedSearch) -> str`
 
 ```

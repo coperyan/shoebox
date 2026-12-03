@@ -347,3 +347,33 @@ class TestShippedExample:
         assert "graded_chrome_autos" not in {
             s.name for s in load_searches_file(EXAMPLE_PATH).enabled_searches()
         }
+
+
+class TestPriceDropConfig:
+    def test_drop_channel_alias_is_resolved(self):
+        f = SearchesFile(
+            channels={"drops": "C0DROPS99"},
+            searches=[
+                {"name": "s", "query": "q", "price_drop_pct": 15, "price_drop_channel": "drops"}
+            ],
+        )
+        assert f.resolved()[0].price_drop_channel == "C0DROPS99"
+
+    def test_pct_is_bounded(self):
+        with pytest.raises(ValidationError):
+            SearchesFile(searches=[{"name": "s", "query": "q", "price_drop_pct": 100}])
+
+    def test_sweep_depth_must_cover_max_results(self):
+        with pytest.raises(ValidationError, match="must be >= max_results"):
+            SearchesFile(
+                searches=[
+                    {
+                        "name": "s",
+                        "query": "q",
+                        "price_drop_pct": 15,
+                        "price_drop_channel": "C0DROPS99",
+                        "max_results": 200,
+                        "price_drop_sweep_max_results": 100,
+                    }
+                ]
+            )

@@ -1313,6 +1313,7 @@ last_status: str = 'unknown'
 last_error: str | None = None
 last_new_count: int = 0
 seed_count: int = 0
+last_sweep_at: datetime | None = None
 ```
 
 #### `open_search_state_store(settings: Settings | None=None) -> SearchStateStore`
@@ -1356,7 +1357,7 @@ to upload it, and the watcher calls it after each search so a killed
 run loses at most the search it was in the middle of.
 ```
 
-##### `mark(name: str, *, last_run_at: datetime, status: str, error: str | None=None, new_count: int=0, seeded_at: datetime | None | object=UNCHANGED, seed_count: int | None | object=UNCHANGED) -> None`
+##### `mark(name: str, *, last_run_at: datetime, status: str, error: str | None=None, new_count: int=0, seeded_at: datetime | None | object=UNCHANGED, seed_count: int | None | object=UNCHANGED, swept_at: datetime | None | object=UNCHANGED) -> None`
 
 ```
 Record a run. ``seeded_at``/``seed_count`` keep their previous value

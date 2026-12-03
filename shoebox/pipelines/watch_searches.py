@@ -24,14 +24,20 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from slack_sdk.errors import SlackApiError
 
-from ..clients.search_state import UNCHANGED, SearchStateStore, open_search_state_store
+from ..clients.search_state import (
+    UNCHANGED,
+    SearchRunState,
+    SearchStateStore,
+    open_search_state_store,
+)
 from ..models.ebay.item_summary import ItemSummary
 from ..models.saved_search import ResolvedSearch, load_searches_file
-from ..models.search_hit import SearchHit, SeenEntry
+from ..models.search_hit import HIT_TYPE_PRICE_DROP, SearchHit, SeenEntry
 from ..settings import get_settings
 from ..transforms.search_filters import (
     aspect_rejection_reason,
@@ -69,6 +75,8 @@ class SearchRunResult:
         new_count: int = 0,
         fetched: int = 0,
         deferred: int = 0,
+        price_drops: int = 0,
+        swept: bool = False,
     ):
         self.name = name
         self.seeded = seeded
@@ -76,6 +84,10 @@ class SearchRunResult:
         self.fetched = fetched
         # Image-less new listings held for the next run (defer_missing_image).
         self.deferred = deferred
+        # Already-posted listings re-posted to price_drop_channel this run.
+        self.price_drops = price_drops
+        # This run fetched price_drop_sweep_max_results to re-price older listings.
+        self.swept = swept
 
 
 def _default_fetch(search: ResolvedSearch, max_results: int) -> list[ItemSummary]:
@@ -262,16 +274,36 @@ def run_one_search(
     notify_seed: bool = False,
     dry_run: bool = False,
     pacing_seconds: float = SLACK_PACING_SECONDS,
+    sweep: bool = False,
 ) -> SearchRunResult:
-    """Fetch, filter, diff against the seen cache, alert, and commit."""
-    limit = search.seed_max_results if seed else search.max_results
-    items = filter_items(fetch(search, limit), search)
+    """Fetch, filter, diff against the seen cache, alert, and commit.
+
+    ``sweep`` fetches ``price_drop_sweep_max_results`` instead of
+    ``max_results`` so older listings get re-priced for price-drop alerts. New
+    listings are still only taken from the newest ``max_results``: anything
+    further back that was never seen (listed before a config change widened the
+    search, say) stays unposted, exactly as without the sweep.
+    """
+    sweep = sweep and not seed and search.price_drop_pct is not None
+    if seed:
+        limit = search.seed_max_results
+    elif sweep:
+        limit = max(search.max_results, search.price_drop_sweep_max_results)
+    else:
+        limit = search.max_results
+    raw = fetch(search, limit)
+    window = {i.item_id for i in raw[: search.max_results]} if sweep else None
+    items = filter_items(raw, search)
 
     # Shared with every other search posting to this channel, so a listing that
     # matches several of them is new only to the first one that sees it.
     scope = seen_scope(channel)
     seen = store.load_seen(scope)
-    fresh = [i for i in items if i.item_id and i.item_id not in seen]
+    fresh = [
+        i
+        for i in items
+        if i.item_id and i.item_id not in seen and (window is None or i.item_id in window)
+    ]
 
     def _entry(item: ItemSummary, *, notified: bool, deferred: bool = False) -> SeenEntry:
         # A prior entry exists when this item was deferred last run: its
@@ -287,6 +319,7 @@ def run_one_search(
             title=item.title,
             notified=notified,
             deferred=deferred,
+            alerted_price=item.price_decimal if notified else None,
         )
 
     def _hit(item: ItemSummary, **kw) -> SearchHit:
@@ -295,7 +328,9 @@ def run_one_search(
             kw.setdefault("first_seen_at", prior.first_seen_at)
         return SearchHit.from_item(item, search_name=search.name, run_id=run_id, hit_at=now, **kw)
 
-    def _refresh_entry(item: ItemSummary, prior: SeenEntry) -> SeenEntry:
+    def _refresh_entry(
+        item: ItemSummary, prior: SeenEntry, *, alerted_price: Decimal | None = None
+    ) -> SeenEntry:
         """Update last_seen_at/last_price while carrying the prior entry's
         first_seen_at, notified, and deferred through — the refresh exists to
         keep those histories current, not to erase them (a future price-drop
@@ -316,7 +351,45 @@ def run_one_search(
             title=item.title,
             notified=prior.notified,
             deferred=prior.deferred,
+            alerted_price=alerted_price if alerted_price is not None else _baseline(prior),
         )
+
+    def _refresh_with_price_drops(handled: set[str | None]) -> int:
+        """Refresh already-seen items, posting any price drops first.
+
+        Runs on every normal run, alerts or not. Items handled earlier this run
+        are excluded: a refresh carries the *loaded* entry forward, and for a
+        just-alerted deferral that stale entry would resurrect deferred=True
+        and re-alert it next run.
+        """
+        known = [i for i in seen_refresh(items, seen) if i.item_id not in handled]
+        drops = _find_price_drops(known, seen, search)
+        posted: dict[str, Decimal] = {}
+        if drops and not dry_run:
+            posted = _post_price_drops(
+                drops,
+                search=search,
+                post=post,
+                store=store,
+                hit=_hit,
+                now=now,
+                pacing_seconds=pacing_seconds,
+            )
+        elif drops:
+            for item, was in drops[: search.max_notify]:
+                logger.info(
+                    "[dry-run] price drop %s",
+                    fmt.format_price_drop(was, item.price_decimal, search.currency),
+                )
+        if not dry_run:
+            store.append_seen(
+                scope,
+                [
+                    _refresh_entry(i, seen[i.item_id], alerted_price=posted.get(i.item_id))
+                    for i in known
+                ],
+            )
+        return len(posted) if not dry_run else min(len(drops), search.max_notify)
 
     # ---- Seed: record everything; alert nothing unless notify_on_seed ----
     if seed:
@@ -421,8 +494,15 @@ def run_one_search(
                 "[dry-run] would defer %d image-less new listing(s) to the next run",
                 len(defer_now),
             )
+        drop_count = _refresh_with_price_drops(set())
         if not to_alert:
-            return SearchRunResult(search.name, fetched=len(items), deferred=len(defer_now))
+            return SearchRunResult(
+                search.name,
+                fetched=len(items),
+                deferred=len(defer_now),
+                price_drops=drop_count,
+                swept=sweep,
+            )
         logger.info("[dry-run] %s", fmt.format_header(search, len(to_alert)))
         for item in to_alert[: search.max_notify]:
             logger.info(
@@ -436,7 +516,12 @@ def run_one_search(
                 "[dry-run] %s", fmt.format_overflow(len(to_alert), search.max_notify, search)
             )
         return SearchRunResult(
-            search.name, new_count=len(to_alert), fetched=len(items), deferred=len(defer_now)
+            search.name,
+            new_count=len(to_alert),
+            fetched=len(items),
+            deferred=len(defer_now),
+            price_drops=drop_count,
+            swept=sweep,
         )
 
     if aspect_rejected and not dry_run:
@@ -459,11 +544,14 @@ def run_one_search(
 
     if not to_alert:
         # No header message: a "0 new" post every interval would drown the channel.
-        store.append_seen(
-            scope,
-            [_refresh_entry(i, seen[i.item_id]) for i in seen_refresh(items, seen)],
+        drop_count = _refresh_with_price_drops(set())
+        return SearchRunResult(
+            search.name,
+            fetched=len(items),
+            deferred=len(defer_now),
+            price_drops=drop_count,
+            swept=sweep,
         )
-        return SearchRunResult(search.name, fetched=len(items), deferred=len(defer_now))
 
     # Header plus listings straight in the channel -- no thread, so hits are
     # readable at a glance. The header's ts is still stamped on each hit to tie
@@ -503,23 +591,17 @@ def run_one_search(
             ]
         )
 
-    # Refresh already-seen items so last_price/last_seen_at stay current -- the
-    # seam a future price-drop alert builds on. Items handled above are
-    # excluded: a refresh carries the *loaded* entry forward, and for a
-    # just-alerted deferral that stale entry would resurrect deferred=True and
-    # re-alert it next run.
-    handled = {i.item_id for i in to_alert}
-    store.append_seen(
-        scope,
-        [
-            _refresh_entry(i, seen[i.item_id])
-            for i in seen_refresh(items, seen)
-            if i.item_id not in handled
-        ],
-    )
+    # Refresh already-seen items so last_price/last_seen_at stay current, and
+    # post any price drops among them.
+    drop_count = _refresh_with_price_drops({i.item_id for i in to_alert})
 
     return SearchRunResult(
-        search.name, new_count=len(to_alert), fetched=len(items), deferred=len(defer_now)
+        search.name,
+        new_count=len(to_alert),
+        fetched=len(items),
+        deferred=len(defer_now),
+        price_drops=drop_count,
+        swept=sweep,
     )
 
 
@@ -541,6 +623,91 @@ def _log_sample(items: list[ItemSummary], search: ResolvedSearch) -> None:
         )
     if len(items) > len(sample):
         logger.info("[dry-run]   ... and %d more", len(items) - len(sample))
+
+
+def _baseline(prior: SeenEntry) -> Decimal | None:
+    """The price a price drop is measured from: what the listing was posted at.
+
+    Entries written before price drops existed have no alerted_price; for a
+    posted one the previous refresh's price stands in, so the first refresh
+    after the upgrade sets a baseline instead of never alerting. Never-posted
+    entries (seeded, over max_notify, aspect-rejected) have no baseline.
+    """
+    if not prior.notified:
+        return None
+    return prior.alerted_price if prior.alerted_price is not None else prior.last_price
+
+
+def _find_price_drops(
+    items: list[ItemSummary], seen: dict[str, SeenEntry], search: ResolvedSearch
+) -> list[tuple[ItemSummary, Decimal]]:
+    """(item, was) for each already-posted Buy It Now listing whose price fell
+    at least price_drop_pct below the price it was last posted at. Auctions are
+    left out: their price only moves up."""
+    if search.price_drop_pct is None or not search.price_drop_channel:
+        return []
+    keep = Decimal(100 - search.price_drop_pct) / Decimal(100)
+    drops: list[tuple[ItemSummary, Decimal]] = []
+    for item in items:
+        prior = seen.get(item.item_id or "")
+        price = item.price_decimal
+        was = _baseline(prior) if prior else None
+        if item.is_auction or price is None or not was:
+            continue
+        if price <= was * keep:
+            drops.append((item, was))
+    return drops
+
+
+def _post_price_drops(
+    drops: list[tuple[ItemSummary, Decimal]],
+    *,
+    search: ResolvedSearch,
+    post: PostFn,
+    store: SearchStateStore,
+    hit: Callable[..., SearchHit],
+    now: datetime,
+    pacing_seconds: float,
+) -> dict[str, Decimal]:
+    """Post up to max_notify drops to price_drop_channel; item id -> new price.
+
+    Only posted drops get a new baseline. The rest keep the old one, so they
+    are found again (and posted) next run rather than silently absorbed.
+    """
+    channel = search.price_drop_channel or ""
+    shown = drops[: search.max_notify]
+    header_ts = post(channel, fmt.format_price_drop_header(search, len(shown)), None, False, None)
+    posted: dict[str, Decimal] = {}
+    for item, was in shown:
+        time.sleep(pacing_seconds)
+        message = fmt.build_price_drop_message(item, search, was=was, now=now)
+        try:
+            post(channel, message.text, None, message.unfurl_links, message.blocks)
+        except SlackApiError as exc:
+            if message.blocks is None or not _image_download_failed(exc):
+                raise
+            post(channel, message.text, None, True, None)
+        posted[item.item_id or ""] = item.price_decimal or Decimal(0)
+        store.append_hits(
+            [
+                hit(
+                    item,
+                    hit_type=HIT_TYPE_PRICE_DROP,
+                    notified=True,
+                    notified_at=datetime.now(UTC),
+                    slack_channel=channel,
+                    slack_parent_ts=header_ts,
+                )
+            ]
+        )
+    if len(drops) > len(shown):
+        logger.info(
+            "%s: %d more price drop(s) wait for the next run (max_notify=%d)",
+            search.name,
+            len(drops) - len(shown),
+            search.max_notify,
+        )
+    return posted
 
 
 def seen_refresh(items: list[ItemSummary], seen: dict[str, SeenEntry]) -> list[ItemSummary]:
@@ -795,6 +962,7 @@ def _run_locked(
             # says -- they exist to *suppress* an alert storm over listings that
             # are already old.
             notify_seed = search.notify_on_seed and seed_reason in ("first", "manual")
+            sweep = _sweep_due(search, run_state, now)
             if seed_reason:
                 logger.info("%s: seeding (%s), notify=%s", search.name, seed_reason, notify_seed)
             result = run_one_search(
@@ -810,6 +978,7 @@ def _run_locked(
                 notify_seed=notify_seed,
                 dry_run=dry_run,
                 pacing_seconds=pacing_seconds,
+                sweep=sweep,
             )
             results.append(result)
             if not dry_run:
@@ -820,17 +989,20 @@ def _run_locked(
                     new_count=result.new_count,
                     seeded_at=now if seed_reason else UNCHANGED,
                     seed_count=result.fetched if seed_reason else UNCHANGED,
+                    swept_at=now if result.swept else UNCHANGED,
                 )
                 # Durable per search, so a killed run re-alerts at most the
                 # search it was in (a no-op for the local store).
                 store.checkpoint()
             logger.info(
-                "%s: fetched=%d new=%d deferred=%d%s",
+                "%s: fetched=%d new=%d deferred=%d price_drops=%d%s%s",
                 search.name,
                 result.fetched,
                 result.new_count,
                 result.deferred,
+                result.price_drops,
                 " (seeded)" if result.seeded else "",
+                " (swept)" if result.swept else "",
             )
         except Exception as exc:  # noqa: BLE001 - one search must not kill the run
             logger.exception("Search %s failed", search.name)
@@ -871,6 +1043,14 @@ def _run_locked(
             logger.warning("Could not post failure summary to Slack", exc_info=True)
 
     return results
+
+
+def _sweep_due(search: ResolvedSearch, run_state: SearchRunState | None, now: datetime) -> bool:
+    """Whether this run should do a deep price-drop sweep (price_drop_sweep_every)."""
+    if search.price_drop_pct is None or search.price_drop_sweep_every is None:
+        return False
+    last = run_state.last_sweep_at if run_state else None
+    return last is None or now - last >= search.price_drop_sweep_every
 
 
 def _seed_reason(

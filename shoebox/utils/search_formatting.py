@@ -260,6 +260,38 @@ def build_item_message(
     return ItemMessage(text, blocks, False)
 
 
+def format_price_drop(was: Decimal, now_price: Decimal, currency: str) -> str:
+    """``📉 ~$24.99~ → *$19.99* (−20%)``: the old price struck through."""
+    pct = round((was - now_price) / was * 100) if was else 0
+    return f"📉 ~{_money(was, currency)}~ → *{_money(now_price, currency)}* (−{pct}%)"
+
+
+def format_price_drop_header(search: ResolvedSearch, count: int) -> str:
+    plural = "" if count == 1 else "s"
+    return (
+        f"*📉 {search.name}* — {count} price drop{plural}\n"
+        f"_down {search.price_drop_pct}% or more since posted_"
+    )
+
+
+def build_price_drop_message(
+    item: ItemSummary,
+    search: ResolvedSearch,
+    *,
+    was: Decimal,
+    now: datetime | None = None,
+) -> ItemMessage:
+    """A listing message with the drop as its first line."""
+    message = build_item_message(item, search, now=now)
+    drop = format_price_drop(was, item.price_decimal or Decimal(0), search.currency)
+    blocks = message.blocks
+    if blocks:
+        first = dict(blocks[0])
+        first["text"] = {**first["text"], "text": f"{drop}\n{first['text']['text']}"}
+        blocks = [first, *blocks[1:]]
+    return ItemMessage(f"{drop}\n{message.text}", blocks, message.unfurl_links)
+
+
 def format_overflow(total_new: int, shown: int, search: ResolvedSearch) -> str:
     """Shown when max_notify caps the replies. Never truncate silently."""
     hidden = total_new - shown
