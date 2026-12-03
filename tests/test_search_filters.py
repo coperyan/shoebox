@@ -431,3 +431,198 @@ class TestAspectCommaJoinedValues:
     def test_surrounding_whitespace_is_ignored(self):
         aspects = {"Features": ["  Insert ,  Serial Numbered  "]}
         assert aspect_rejection_reason(aspects, self.numbered()) is None
+
+
+class TestWordStartMatching:
+    """Title terms that start with a letter or digit must start a word.
+
+    Plain substring matching made "lot" drop "Charlotte", "BALLOT" and every
+    "Framed Cloth" relic, and "sp #" drop "SSP #403".
+    """
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "2010 Bowman Chrome Posey Gold Refractor /50 HOF BALLOT",
+            "Allen & Ginter Framed Cloth Mini Willie Mays",
+            "Charlotte Knights Prospect Card",
+            "Slot Machine Insert",
+        ],
+    )
+    def test_term_inside_a_word_no_longer_excludes(self, title):
+        assert passes_post_filters(
+            item(title=title), resolve(query=None, category_ids=["1"], title_exclude=["lot"])
+        )
+
+    @pytest.mark.parametrize("title", ["Giants LOT of 5", "Lots of Posey cards", "lot: 3 cards"])
+    def test_term_at_the_start_of_a_word_still_excludes(self, title):
+        s = resolve(query=None, category_ids=["1"], title_exclude=["lot"])
+        assert not passes_post_filters(item(title=title), s)
+
+    def test_phrase_after_a_letter_is_not_matched(self):
+        s = resolve(query=None, category_ids=["1"], title_exclude=["sp #"])
+        assert passes_post_filters(item(title="Golden Mirror Short Print SSP #403"), s)
+        assert not passes_post_filters(item(title="1993 SP #10 Barry Bonds"), s)
+
+    def test_terms_starting_with_punctuation_stay_substrings(self):
+        # The unnumbered chrome searches exclude "/1".."/9" to route /150 away.
+        s = resolve(query=None, category_ids=["1"], title_exclude=["/1", "#'d"])
+        assert not passes_post_filters(item(title="Posey Gold Refractor /150"), s)
+        assert not passes_post_filters(item(title="Posey Refractor 12#'d"), s)
+
+    def test_query_terms_use_word_starts_too(self):
+        s = resolve(query="(Patch, Relic, GU)")
+        assert passes_post_filters(item(title="Posey GU Jersey"), s)
+        assert not passes_post_filters(item(title="2011 Topps Finest Lincecum #36 9gu"), s)
+        assert not passes_post_filters(item(title="National League Champions"), s)
+
+    def test_one_of_one_query_does_not_match_inside_a_serial(self):
+        s = resolve(query="(1/1, superfractor)")
+        assert passes_post_filters(item(title="Chrome Sapphire Padparadscha #1/1"), s)
+        assert not passes_post_filters(item(title="Gold Refractor 21/150"), s)
+
+    def test_must_include_lists_use_word_starts(self):
+        s = resolve(query=None, category_ids=["1"], title_must_include_any=["numbered"])
+        assert passes_post_filters(item(title="Refractor Numbered /99"), s)
+        assert not passes_post_filters(item(title="Unnumbered Refractor"), s)
+
+
+class TestTitleExcludeRegex:
+    POST_2010_UD = r"\b20(1[1-9]|[2-9]\d)\b.*\bupper deck\b|\bupper deck\b.*\b20(1[1-9]|[2-9]\d)\b"
+
+    def test_excludes_a_match_and_names_the_pattern(self):
+        s = resolve(query=None, category_ids=["1"], title_exclude_regex=[self.POST_2010_UD])
+        reason = rejection_reason(item(title="2013 Upper Deck Goodwin Will Clark Auto"), s)
+        assert reason and reason.startswith("title_exclude_regex:")
+
+    @pytest.mark.parametrize(
+        "title",
+        ["2003 Upper Deck Game Jersey Barry Bonds", "2010 Upper Deck Lincecum", "2013 Topps Posey"],
+    )
+    def test_leaves_non_matches_alone(self, title):
+        s = resolve(query=None, category_ids=["1"], title_exclude_regex=[self.POST_2010_UD])
+        assert passes_post_filters(item(title=title), s)
+
+    def test_is_case_insensitive(self):
+        s = resolve(query=None, category_ids=["1"], title_exclude_regex=["upper deck"])
+        assert not passes_post_filters(item(title="UPPER DECK"), s)
+
+    def test_invalid_regex_fails_the_load(self):
+        with pytest.raises(ValidationError, match="not a valid regex"):
+            resolve(title_exclude_regex=["(unclosed"])
+
+    def test_invalid_regex_in_defaults_fails_the_load(self):
+        with pytest.raises(ValidationError, match="not a valid regex"):
+            SearchesFile(
+                defaults={"title_exclude_regex": ["[bad"]}, searches=[{"name": "s", "query": "q"}]
+            )
+
+    def test_inherits_from_defaults(self):
+        f = SearchesFile(
+            defaults={"title_exclude_regex": ["upper deck"]}, searches=[{"name": "s", "query": "q"}]
+        )
+        assert f.resolved()[0].title_exclude_regex == ["upper deck"]
+
+
+class TestMaxPrintRun:
+    def search(self):
+        return resolve(query=None, category_ids=["1"], max_print_run=10)
+
+    @pytest.mark.parametrize(
+        "title",
+        ["Posey Gold 1/1", "Bonds Red Refractor 5/5", "Cain Orange #/10", "Mays Superfractor"],
+    )
+    def test_low_serials_pass(self, title):
+        assert passes_post_filters(item(title=title), self.search())
+
+    def test_higher_print_run_is_rejected(self):
+        reason = rejection_reason(item(title="Posey Blue Refractor 12/25"), self.search())
+        assert reason == "max_print_run: /25 is above /10"
+
+    def test_title_without_a_serial_is_rejected(self):
+        reason = rejection_reason(item(title="Posey Refractor (Update 1/1/21)"), self.search())
+        assert reason == "max_print_run: no serial number in title"
+
+    def test_unset_by_default(self):
+        assert resolve().max_print_run is None
+        assert passes_post_filters(
+            item(title="Posey Base"), resolve(query=None, category_ids=["1"])
+        )
+
+    def test_must_be_positive(self):
+        with pytest.raises(ValidationError):
+            resolve(max_print_run=0)
+
+
+class TestAspectValueRequires:
+    """A team value that only counts for one player: Pirates only for Bonds."""
+
+    RULES = {"Team": {"Pittsburgh Pirates": {"Player/Athlete": ["Barry Bonds"]}}}
+
+    def search(self, **overrides):
+        kw = dict(
+            query="x",
+            category_ids=["261328"],
+            aspects={
+                "Team": ["San Francisco Giants", "Pittsburgh Pirates"],
+                "Player/Athlete": ["Barry Bonds", "Freddy Sanchez"],
+            },
+            aspect_value_requires=self.RULES,
+        )
+        kw.update(overrides)
+        return resolve(**kw)
+
+    def test_conditional_value_passes_when_condition_holds(self):
+        aspects = {"Team": ["Pittsburgh Pirates"], "Player/Athlete": ["Barry Bonds"]}
+        assert aspect_rejection_reason(aspects, self.search()) is None
+
+    def test_conditional_value_fails_otherwise(self):
+        aspects = {"Team": ["Pittsburgh Pirates"], "Player/Athlete": ["Freddy Sanchez"]}
+        reason = aspect_rejection_reason(aspects, self.search())
+        assert reason is not None
+        assert "'pittsburgh pirates' needs Player/Athlete=['Barry Bonds']" in reason
+
+    def test_unconditional_value_still_passes(self):
+        aspects = {"Team": ["San Francisco Giants"], "Player/Athlete": ["Freddy Sanchez"]}
+        assert aspect_rejection_reason(aspects, self.search()) is None
+
+    def test_any_qualifying_value_is_enough(self):
+        # Traded mid-season and listed under both teams: the Giants value counts.
+        aspects = {
+            "Team": ["Pittsburgh Pirates, San Francisco Giants"],
+            "Player/Athlete": ["Freddy Sanchez"],
+        }
+        assert aspect_rejection_reason(aspects, self.search()) is None
+
+    def test_condition_reads_multi_valued_aspects(self):
+        aspects = {"Team": ["Pittsburgh Pirates"], "Player/Athlete": ["Bobby Bonilla, Barry Bonds"]}
+        search = self.search(
+            aspects={"Team": ["Pittsburgh Pirates"], "Player/Athlete": ["Barry Bonds"]}
+        )
+        assert aspect_rejection_reason(aspects, search) is None
+
+    def test_matching_is_case_insensitive(self):
+        aspects = {"team": ["PITTSBURGH PIRATES"], "player/athlete": ["barry bonds"]}
+        assert aspect_rejection_reason(aspects, self.search()) is None
+
+    def test_rule_for_an_unknown_aspect_fails_the_load(self):
+        with pytest.raises(ValidationError, match="not one of this search's aspects"):
+            self.search(aspect_value_requires={"League": {"MLB": {"Team": ["x"]}}})
+
+    def test_rule_for_an_unconfigured_value_fails_the_load(self):
+        with pytest.raises(ValidationError, match="not one of the values configured"):
+            self.search(
+                aspect_value_requires={
+                    "Team": {"New York Giants": {"Player/Athlete": ["Willie Mays"]}}
+                }
+            )
+
+    def test_empty_condition_fails_the_load(self):
+        with pytest.raises(ValidationError, match="at least one"):
+            self.search(
+                aspect_value_requires={"Team": {"Pittsburgh Pirates": {"Player/Athlete": []}}}
+            )
+
+    def test_needs_verify_aspects(self):
+        with pytest.raises(ValidationError, match="needs verify_aspects: true"):
+            self.search(verify_aspects=False)

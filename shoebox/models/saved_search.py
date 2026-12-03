@@ -131,6 +131,19 @@ def _check_single_category(v: list[str] | None) -> list[str] | None:
     return v
 
 
+def _check_regexes(v: list[str] | None) -> list[str] | None:
+    """Compile every ``title_exclude_regex`` pattern now, so a typo fails the
+    load (and the deploy's validation step) instead of the 3am run."""
+    for pattern in v or []:
+        try:
+            re.compile(pattern, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(
+                f"title_exclude_regex: {pattern!r} is not a valid regex ({exc})"
+            ) from exc
+    return v
+
+
 class SearchDefaults(_ConfigModel):
     """Inheritable defaults. Scalars and flat lists only — no nested ``filters``
     block, because deep-merge semantics are ambiguous and every reader would
@@ -190,8 +203,14 @@ class SearchDefaults(_ConfigModel):
     verify_aspects: bool = True
     verify_aspects_budget: int = Field(default=40, ge=1)
     title_exclude: list[str] = Field(default_factory=list)
+    # Python regexes (case-insensitive, searched anywhere in the title) for
+    # exclusions a plain term can't express, e.g. "Upper Deck, but only 2011+".
+    title_exclude_regex: list[str] = Field(default_factory=list)
     title_must_include_all: list[str] = Field(default_factory=list)
     title_must_include_any: list[str] = Field(default_factory=list)
+    # Only listings whose title shows a serial number at or below this print run
+    # (1/1, /5, #'d to 10 ...). A title with no readable serial is rejected.
+    max_print_run: int | None = Field(default=None, ge=1)
     seller_min_feedback_score: int | None = None
     max_total_price: Decimal | None = None
 
@@ -201,6 +220,11 @@ class SearchDefaults(_ConfigModel):
     @classmethod
     def _check_category_ids(cls, v: list[str]) -> list[str]:
         return _check_single_category(v)
+
+    @field_validator("title_exclude_regex")
+    @classmethod
+    def _check_title_exclude_regex(cls, v: list[str]) -> list[str]:
+        return _check_regexes(v)
 
 
 # Every field a search may inherit from defaults.
@@ -214,6 +238,11 @@ class SavedSearch(_ConfigModel):
     query: str | None = None
     price: PriceRange | None = None
     aspects: dict[str, list[str]] = Field(default_factory=dict)
+    # {aspect: {value: {other_aspect: [values]}}} -- that aspect value only
+    # satisfies ``aspects`` when the listing also carries one of the listed
+    # values, e.g. Team "Pittsburgh Pirates" only for Player "Barry Bonds".
+    # Checked by verify_aspects (eBay's aspect_filter can't pair values).
+    aspect_value_requires: dict[str, dict[str, dict[str, list[str]]]] = Field(default_factory=dict)
 
     enabled: bool | None = None
     # None inherits defaults.category_ids; [] means "no category filter" even
@@ -241,12 +270,19 @@ class SavedSearch(_ConfigModel):
     verify_aspects: bool | None = None
     verify_aspects_budget: int | None = Field(default=None, ge=1)
     title_exclude: list[str] | None = None
+    title_exclude_regex: list[str] | None = None
     title_must_include_all: list[str] | None = None
     title_must_include_any: list[str] | None = None
+    max_print_run: int | None = Field(default=None, ge=1)
     seller_min_feedback_score: int | None = None
     max_total_price: Decimal | None = None
 
     prune_seen_after_days: int | None = Field(default=None, ge=1)
+
+    @field_validator("title_exclude_regex")
+    @classmethod
+    def _check_title_exclude_regex(cls, v: list[str] | None) -> list[str] | None:
+        return _check_regexes(v)
 
     @field_validator("name")
     @classmethod
@@ -284,6 +320,7 @@ class ResolvedSearch(_ConfigModel):
     category_ids: list[str] = Field(default_factory=list)
     price: PriceRange | None = None
     aspects: dict[str, list[str]] = Field(default_factory=dict)
+    aspect_value_requires: dict[str, dict[str, dict[str, list[str]]]] = Field(default_factory=dict)
 
     enabled: bool
     interval: timedelta
@@ -308,8 +345,10 @@ class ResolvedSearch(_ConfigModel):
     verify_aspects: bool
     verify_aspects_budget: int
     title_exclude: list[str]
+    title_exclude_regex: list[str]
     title_must_include_all: list[str]
     title_must_include_any: list[str]
+    max_print_run: int | None
     seller_min_feedback_score: int | None
     max_total_price: Decimal | None
 
@@ -335,6 +374,7 @@ class ResolvedSearch(_ConfigModel):
                 )
             if not values:
                 raise ValueError(f"{where}: aspect {key!r} has no values")
+        self._check_aspect_value_requires(where)
 
         if not self.buying_options:
             raise ValueError(
@@ -356,6 +396,33 @@ class ResolvedSearch(_ConfigModel):
                 f"max_results ({self.max_results})"
             )
         return self
+
+    def _check_aspect_value_requires(self, where: str) -> None:
+        if not self.aspect_value_requires:
+            return
+        if not self.verify_aspects:
+            raise ValueError(
+                f"{where}: 'aspect_value_requires' is enforced by the per-listing aspect "
+                "check, so it needs verify_aspects: true (otherwise it silently does nothing)"
+            )
+        for name, rules in self.aspect_value_requires.items():
+            if name not in self.aspects:
+                raise ValueError(
+                    f"{where}: aspect_value_requires.{name}: {name!r} is not one of this "
+                    f"search's aspects ({', '.join(sorted(self.aspects)) or 'none'})"
+                )
+            configured = {v.lower() for v in self.aspects[name]}
+            for value, conditions in rules.items():
+                if value.lower() not in configured:
+                    raise ValueError(
+                        f"{where}: aspect_value_requires.{name}: {value!r} is not one of the "
+                        f"values configured under aspects.{name}"
+                    )
+                if not conditions or any(not wanted for wanted in conditions.values()):
+                    raise ValueError(
+                        f"{where}: aspect_value_requires.{name}.{value}: needs at least one "
+                        "aspect with at least one value"
+                    )
 
 
 class SearchesFile(_ConfigModel):
@@ -430,6 +497,7 @@ class SearchesFile(_ConfigModel):
                 "query": search.query,
                 "price": search.price,
                 "aspects": search.aspects,
+                "aspect_value_requires": search.aspect_value_requires,
             }
             for field in _INHERITABLE:
                 value = getattr(search, field)

@@ -18,14 +18,43 @@ from __future__ import annotations
 import logging
 import re
 from decimal import Decimal
+from functools import lru_cache
 
 from ..models.ebay.item_summary import ItemSummary
 from ..models.saved_search import ResolvedSearch
+from .serial_numbers import print_run
 
 logger = logging.getLogger(__name__)
 
 _OR_GROUP_RE = re.compile(r"\(([^)]*)\)")
 _QUOTED_PHRASE_RE = re.compile(r'"([^"]*)"')
+
+
+@lru_cache(maxsize=4096)
+def _word_start_re(term: str) -> re.Pattern[str]:
+    # Not preceded by a letter or digit ([^\W_] is \w without the underscore).
+    return re.compile(r"(?<![^\W_])" + re.escape(term))
+
+
+def title_has(term: str, title: str) -> bool:
+    """Does ``term`` occur in ``title`` (both compared lowercase)?
+
+    A term that starts with a letter or digit must start a word: "lot" matches
+    "Lot" and "Lots" but not "Charlotte" or "Slot", and "auto" still matches
+    "Autograph" because only the *start* is anchored. A term that starts with
+    anything else ("/1", "#'d") is a plain substring, so "/1" still matches
+    "/150" -- the chrome searches route numbered cards on exactly that.
+    """
+    term = term.lower()
+    title = title.lower()
+    if term[:1].isalnum():
+        return _word_start_re(term).search(title) is not None
+    return term in title
+
+
+@lru_cache(maxsize=1024)
+def _compiled(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE)
 
 
 def query_terms(query: str) -> list[list[str]]:
@@ -156,28 +185,39 @@ def rejection_reason(item: ItemSummary, search: ResolvedSearch) -> str | None:
     # eBay pads a thin result set with looser matches that don't contain every
     # query term ("results matching fewer words") -- without this re-check, a
     # narrow search intermittently floods the channel with listings that match
-    # only part of the query. Substring matching on purpose: 'auto' should
-    # accept 'Autograph'.
+    # only part of the query. Matched from the start of a word (title_has), so
+    # 'auto' still accepts 'Autograph'.
     if search.require_query_in_title and search.query:
         for alternatives in query_terms(search.query):
-            if not any(alt in title for alt in alternatives):
+            if not any(title_has(alt, title) for alt in alternatives):
                 wanted = " or ".join(repr(a) for a in alternatives)
                 return f"require_query_in_title: title missing {wanted}"
 
     # Browse has no negative keywords -- this is the one filter that can only
     # live here.
     for term in search.title_exclude:
-        if term.lower() in title:
+        if title_has(term, title):
             return f"title_exclude: {term!r}"
 
-    missing = [t for t in search.title_must_include_all if t.lower() not in title]
+    for pattern in search.title_exclude_regex:
+        if _compiled(pattern).search(title):
+            return f"title_exclude_regex: {pattern!r}"
+
+    missing = [t for t in search.title_must_include_all if not title_has(t, title)]
     if missing:
         return f"title_must_include_all: missing {', '.join(repr(m) for m in missing)}"
 
     if search.title_must_include_any and not any(
-        term.lower() in title for term in search.title_must_include_any
+        title_has(term, title) for term in search.title_must_include_any
     ):
         return "title_must_include_any: matched none"
+
+    if search.max_print_run is not None:
+        run = print_run(item.title)
+        if run is None:
+            return "max_print_run: no serial number in title"
+        if run > search.max_print_run:
+            return f"max_print_run: /{run} is above /{search.max_print_run}"
 
     if search.seller_min_feedback_score is not None:
         score = item.seller.feedback_score if item.seller else None
@@ -248,18 +288,45 @@ def aspect_rejection_reason(
     folded = {
         name.lower(): [v.strip().lower() for v in values] for name, values in item_aspects.items()
     }
+    requires = {
+        name.lower(): {value.lower(): conditions for value, conditions in rules.items()}
+        for name, rules in search.aspect_value_requires.items()
+    }
     for name in sorted(search.aspects):
         have = folded.get(name.lower())
         if not have:
             return f"aspects: listing does not declare {name!r}"
-        matchable = {form for value in have for form in _aspect_match_forms(value)}
+        matchable = _match_forms(have)
         wanted = {v.lower() for v in search.aspects[name]}
-        if not (matchable & wanted):
+        hits = matchable & wanted
+        if not hits:
             allowed = " or ".join(repr(v) for v in search.aspects[name])
             # Reports the values as eBay sent them, not the split forms: the
             # question the message answers is what the listing actually claims.
             return f"aspects: {name}={sorted(have)!r} is none of {allowed}"
+        # aspect_value_requires: a value with conditions only counts when the
+        # listing meets them. Any one qualifying value is enough, so a card
+        # listed under both Giants and Pirates passes on the Giants value.
+        rules = requires.get(name.lower(), {})
+        if not any(value not in rules or _conditions_met(rules[value], folded) for value in hits):
+            conditions = "; ".join(
+                f"{value!r} needs " + ", ".join(f"{k}={v!r}" for k, v in rules[value].items())
+                for value in sorted(hits)
+            )
+            return f"aspects: {name}={sorted(have)!r} -- {conditions}"
     return None
+
+
+def _match_forms(values: list[str]) -> set[str]:
+    return {form for value in values for form in _aspect_match_forms(value)}
+
+
+def _conditions_met(conditions: dict[str, list[str]], folded: dict[str, list[str]]) -> bool:
+    """Every named aspect is declared and carries one of its listed values."""
+    return all(
+        _match_forms(folded.get(name.lower(), [])) & {v.lower() for v in wanted}
+        for name, wanted in conditions.items()
+    )
 
 
 def passes_post_filters(item: ItemSummary, search: ResolvedSearch) -> bool:
