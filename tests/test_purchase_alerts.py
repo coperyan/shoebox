@@ -107,11 +107,26 @@ class TestMessage:
         assert "Name" not in params or params["Name"] == [""]
 
     @pytest.mark.parametrize(
-        "title",
-        ["1997 Donruss Signature AUTO Kirk Rueter", "Topps Gold #173 J.T. Snow", ""],
+        ("title", "expected"),
+        [
+            # Year but no number: search the year.
+            ("1997 Donruss Signature AUTO Kirk Rueter", ("1997", "")),
+            # Number but no year: search the number.
+            ("Topps Gold #173 J.T. Snow", ("", "173")),
+            # Year not at the front.
+            ("Barry Bonds 1987 Topps Traded #6T Rookie", ("1987", "6T")),
+            # A "/2005" serial isn't a year.
+            ("Topps Gold #173 J.T. Snow #'d/2005", ("", "173")),
+        ],
     )
-    def test_no_tcdb_link_without_year_and_number(self, title):
-        assert pa.tcdb_search_url(title) is None
+    def test_tcdb_search_uses_whatever_the_title_has(self, title, expected):
+        params = parse_qs(urlparse(pa.tcdb_search_url(title)).query, keep_blank_values=True)
+        assert (params["Year"][0], params["CardNum"][0]) == expected
+        assert params["MODE"] == ["ADVANCED"]
+
+    @pytest.mark.parametrize("title", ["Kirk Rueter auto", "Lot of 5 /25 cards", ""])
+    def test_blank_advanced_search_without_year_or_number(self, title):
+        assert pa.tcdb_search_url(title) == "https://www.tcdb.com/AdvancedSearch.cfm"
 
     def test_blocks_carry_the_ref_buttons_and_photo(self):
         p = purchase(title="2010 Topps <Heritage> & Chrome #C16 Pablo Sandoval")
@@ -132,10 +147,13 @@ class TestMessage:
         }
         assert link["action_id"] == pa.TCDB_LINK_ACTION_ID and "CardNum=C16" in link["url"]
 
-    def test_no_photo_and_no_link_when_there_is_nothing_to_show(self):
+    def test_no_photo_but_always_a_tcdb_link(self):
         (section, actions) = pa.purchase_blocks(purchase(title="Kirk Rueter auto"))
         assert "accessory" not in section
-        assert [e["action_id"] for e in actions["elements"]] == [pa.DONE_ACTION_ID]
+        done, link = actions["elements"]
+        assert done["action_id"] == pa.DONE_ACTION_ID
+        assert link["action_id"] == pa.TCDB_LINK_ACTION_ID
+        assert link["url"] == pa.TCDB_ADVANCED_SEARCH_URL
 
     def test_done_then_undo_round_trips(self):
         blocks = pa.purchase_blocks(purchase())

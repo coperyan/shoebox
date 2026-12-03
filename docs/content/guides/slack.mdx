@@ -278,9 +278,11 @@ In-Transit (Inbound)), click **✅ Done in TCDB**.
 
 Each message shows the listing title (linked to eBay) and photo, what the card
 cost (price + its share of shipping + tax), the seller, the purchase date and
-the order id. **Find on TCDB** opens an advanced search on the title's year and
-card number. The player name is left out, because seller titles put it on
-either side of the number. Titles without a `#number` get no search button.
+the order id. Every message has a **Find on TCDB** button: an advanced search
+on the title's year and `#number`. A title with only one of them searches on
+that one, and a title with neither opens the blank advanced search form. The
+player name is left out, because seller titles put it on either side of the
+number.
 
 **The log.** Every post and click is a row in BigQuery
 `ebay.purchases_tcdb_log`: `posted`, `skipped` (cancelled, refunded, or
