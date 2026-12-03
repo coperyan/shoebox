@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Saved searches: three new filters.** `title_exclude_regex` (Python
+  regexes, compiled at load) covers exclusions a term can't express, such as
+  Upper Deck only from 2011 on. `max_print_run` keeps only titles whose serial
+  number is at or below a print run (`1/1`, `#/10`, `1 of 1`, Superfractor,
+  Printing Plate), parsed by the new `transforms/serial_numbers.py`, which also
+  stops reading dates like `1/1/21` as serials. `aspect_value_requires` makes
+  one aspect value count only alongside another (Team "Pittsburgh Pirates"
+  only for Player "Barry Bonds"), enforced by the per-listing aspect check.
+
 - **`notify-purchases`: eBay purchases as Slack to-dos for TCDB.** A Cloud
   Run job every 15 minutes reads the account's purchases straight from eBay
   and posts each new one once to `slack.purchases_channel`: title and photo,
@@ -74,6 +83,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `orders-awaiting-shipment-buyer` (`--buyer-order --message`) jobs.
   `CloudRunJobs.latest_execution` returns an `Execution` (pending, running,
   succeeded, failed or cancelled). Setup in the deployment guide.
+
+### Changed
+
+- **Saved searches: title terms match from the start of a word.** A term that
+  starts with a letter or digit no longer matches inside a word, so
+  `title_exclude: [lot]` stops dropping "Charlotte", "Framed Cloth" relics and
+  "BALLOT", `sp #` stops dropping "SSP #403", and the query re-check no longer
+  accepts seller codes like "09gu" for `GU`. Matching still runs to the end of
+  the title, so `lot` drops "Lots" and `auto` accepts "Autograph". Terms that
+  start with punctuation (`/1`, `#'d`) stay plain substrings. Applies to
+  `title_exclude`, `title_must_include_*` and `require_query_in_title`.
 
 ### Fixed
 

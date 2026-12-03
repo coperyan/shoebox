@@ -109,7 +109,8 @@ defaults:
   # eBay sometimes pads a thin result set with looser matches that don't
   # contain every query term (a "tim lincecum auto" search returning plain
   # Lincecum cards). true (default) re-checks the query against titles --
-  # substring, case-insensitive, so "auto" also accepts "Autograph". Set false
+  # case-insensitive, matched from the start of a word, so "auto" also accepts
+  # "Autograph" (but "gu" doesn't match "League"). Set false
   # on a search whose query is meant to match item specifics, not title words.
   require_query_in_title: true
   # `aspects` above is sent to eBay as aspect_filter, but the same backfill
@@ -123,9 +124,17 @@ defaults:
   verify_aspects: true
   verify_aspects_budget: 40
 
+  # Terms starting with a letter/digit match from the start of a word ("lot"
+  # drops "Lots" but not "Charlotte"); terms starting with anything else ("/1")
+  # are plain substrings.
   title_exclude: [reprint, lot, digital, custom]
+  # Regexes for exclusions a term can't express, e.g. Upper Deck from 2011 on:
+  #   ['\b20(1[1-9]|[2-9]\d)\b.*\bupper deck\b', '\bupper deck\b.*\b20(1[1-9]|[2-9]\d)\b']
+  title_exclude_regex: []
   title_must_include_all: []
   title_must_include_any: []
+  # Only titles showing a serial at or below this print run (1/1, /5, #'d to 10).
+  max_print_run: null
   seller_min_feedback_score: null
   # Ceiling on price + cheapest shipping (eBay filters those independently).
   max_total_price: null

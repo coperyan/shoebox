@@ -227,13 +227,20 @@ slots:
 | `verify_aspects` (default `true`) | The same backfill also returns listings that ignore `aspect_filter`, and those slip past `require_query_in_title` because they *do* carry the query words — a "numbered or autographed" watch then alerts on plain base cards. This confirms each new listing's aspects against the listing itself before alerting. Costs one Browse `getItem` per new listing (a search result carries no item specifics), so it is budgeted; a rejected listing is recorded as seen and never re-checked |
 | `verify_aspects_budget` (default `40`) | Aspect checks per search per run. Listings past the budget are neither alerted nor recorded, so the next run picks them up — a flood is spread across runs instead of spent in one burst against eBay's daily call quota. A `getItem` failure also leaves the listing for the next run: eBay being unreachable is not evidence a listing is wrong |
 | `title_exclude` | **Browse has no negative-keyword support at all.** `q` is positive-match only. This is the unavoidable one |
+| `title_exclude_regex` | Python regexes (case-insensitive, searched anywhere in the title) for exclusions a term can't express — e.g. Upper Deck *only* from 2011 on: `\b20(1[1-9]\|[2-9]\d)\b.*\bupper deck\b`. Compiled when the file loads, so a broken pattern fails validation, not the run |
 | `title_must_include_all` / `title_must_include_any` | `q` matches the whole listing with Best-Match fuzz, not exact title substrings |
+| `max_print_run` | Only listings whose title shows a serial number at or below this print run: `1/1`, `5/10`, `#/10`, `#'d to 10`, `1 of 1`, Superfractor and Printing Plate (both always 1/1). A title with no readable serial is rejected. Dates (`1/1/21`), decimals and copy-above-run typos (`904/562`) are not read as serials (`transforms/serial_numbers.py`) |
 | `seller_min_feedback_score` | No seller-quality filter exists. A seller with unknown feedback fails a threshold you explicitly asked for |
 | `item_location_countries` (2+) | `itemLocationCountry` takes a single value |
 | `max_total_price` | eBay filters item price and delivery cost independently; their *sum* needs Python |
 
-Title matching is case-insensitive substring matching, not word matching:
-`title_exclude: [lot]` also drops "Camelot".
+Title matching is case-insensitive and anchored at the **start of a word**
+when a term starts with a letter or digit: `lot` matches "Lot" and "Lots" but
+not "Charlotte", "Cloth" or "BALLOT", and `auto` still matches "Autograph"
+(only the start is anchored). This applies to `title_exclude`, both
+`title_must_include_*` lists and `require_query_in_title`. A term that starts
+with anything else (`/1`, `#'d`) is a plain substring, so `/1` still matches
+"/150".
 
 > ⚠️ **eBay returns only `FIXED_PRICE` listings when `buyingOptions` is absent.**
 > The clause is therefore always emitted, and an empty `buying_options` list is
@@ -264,6 +271,29 @@ aspects:
 Constraints: exactly one `category_ids` is required (eBay's `aspect_filter` must
 repeat the category ID inside the filter string), values may not contain `,`
 (eBay documents no escape), and every aspect must have at least one value.
+
+#### Values that only count with another aspect (`aspect_value_requires`)
+
+`aspect_filter` ORs values within an aspect and ANDs across aspects, so it can't
+say "Pirates cards, but only Barry Bonds's". `aspect_value_requires` can:
+
+```yaml
+aspects:
+  Player/Athlete: ["Barry Bonds", "Freddy Sanchez", ...]
+  Team: ["San Francisco Giants", "Pittsburgh Pirates"]
+aspect_value_requires:
+  Team:
+    Pittsburgh Pirates: {Player/Athlete: ["Barry Bonds"]}
+```
+
+eBay still receives both teams; the per-listing aspect check (`verify_aspects`)
+then counts the Pirates value only when the listing's Player/Athlete includes
+Barry Bonds. Any one qualifying value is enough, so a Freddy Sanchez card listed
+under both Pirates *and* Giants passes on the Giants value. Every rule must name
+an aspect and value already under `aspects`, and the search must keep
+`verify_aspects: true` (the load fails otherwise — the rule would silently do
+nothing). It is per search, not inheritable; a YAML anchor (`&team_rules` /
+`*team_rules`) shares one block across searches.
 
 ---
 

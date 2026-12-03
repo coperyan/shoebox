@@ -8,6 +8,7 @@ Pure builders: queue rows to eBay payloads, checklist normalizers, enrichment, s
 - [`shoebox.transforms.queue_enrichment`](#shoeboxtransformsqueue_enrichment)
 - [`shoebox.transforms.queue_indexes`](#shoeboxtransformsqueue_indexes)
 - [`shoebox.transforms.search_filters`](#shoeboxtransformssearch_filters)
+- [`shoebox.transforms.serial_numbers`](#shoeboxtransformsserial_numbers)
 - [`shoebox.transforms.store_category_builder`](#shoeboxtransformsstore_category_builder)
 - [`shoebox.transforms.title_enhancer`](#shoeboxtransformstitle_enhancer)
 - [`shoebox.transforms.variation_listing_builder`](#shoeboxtransformsvariation_listing_builder)
@@ -297,6 +298,18 @@ can only happen here.
 Pure functions: no I/O, no clients, no settings.
 ```
 
+#### `title_has(term: str, title: str) -> bool`
+
+```
+Does ``term`` occur in ``title`` (both compared lowercase)?
+
+A term that starts with a letter or digit must start a word: "lot" matches
+"Lot" and "Lots" but not "Charlotte" or "Slot", and "auto" still matches
+"Autograph" because only the *start* is anchored. A term that starts with
+anything else ("/1", "#'d") is a plain substring, so "/1" still matches
+"/150" -- the chrome searches route numbered cards on exactly that.
+```
+
 #### `query_terms(query: str) -> list[list[str]]`
 
 ```
@@ -375,6 +388,44 @@ Apply the filters eBay has no server-side equivalent for.
 
 ```
 Apply post-filters, logging how many result slots they cost.
+```
+
+---
+
+### `shoebox.transforms.serial_numbers`
+
+[Source](https://github.com/coperyan/shoebox/blob/main/shoebox/transforms/serial_numbers.py)
+
+Read a card's serial number (print run) out of an eBay listing title.
+
+```
+Used by the saved-search ``max_print_run`` post-filter ("numbered to 10 or
+lower"). Sellers write serials a dozen ways, so this is a best-effort parse:
+
+- ``109/250``, ``#152/250``, ``1/1``          -> copy 109 of 250, ...
+- ``/250``, ``#/250``, ``#'d /150``, ``numbered to 99``, ``SN 25`` -> run only
+- ``1 of 1``, ``one of one``, ``Superfractor``, ``Printing Plate`` -> 1
+
+Deliberately *not* read as serials:
+
+- dates: ``(Update 1/1/21)`` -- a ``/`` on either side of the pair rules it out
+- decimals and percentages: ``1/2.5``, ``1/4%``
+- a copy number above the print run (``904/562``), which is a seller typo
+- ``#1 of 10``-style insert checklist numbers (only ``1 of 1`` is trusted)
+
+Pure functions: no I/O.
+```
+
+#### `parse_serial(title: str | None) -> tuple[int | None, int | None]`
+
+```
+``(copy_number, print_run)`` from a title; either may be None.
+```
+
+#### `print_run(title: str | None) -> int | None`
+
+```
+How many copies the card was numbered to, or None if the title doesn't say.
 ```
 
 ---
