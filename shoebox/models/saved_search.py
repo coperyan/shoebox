@@ -211,6 +211,10 @@ class SearchDefaults(_ConfigModel):
     # Only listings whose title shows a serial number at or below this print run
     # (1/1, /5, #'d to 10 ...). A title with no readable serial is rejected.
     max_print_run: int | None = Field(default=None, ge=1)
+    # Auction watches: only listings ending within this long of the run (sent to
+    # eBay as itemEndDate), and only auctions with at most this many bids so far.
+    ending_within: Interval | None = None
+    max_bid_count: int | None = Field(default=None, ge=0)
     seller_min_feedback_score: int | None = None
     max_total_price: Decimal | None = None
 
@@ -274,6 +278,8 @@ class SavedSearch(_ConfigModel):
     title_must_include_all: list[str] | None = None
     title_must_include_any: list[str] | None = None
     max_print_run: int | None = Field(default=None, ge=1)
+    ending_within: Interval | None = None
+    max_bid_count: int | None = Field(default=None, ge=0)
     seller_min_feedback_score: int | None = None
     max_total_price: Decimal | None = None
 
@@ -349,6 +355,8 @@ class ResolvedSearch(_ConfigModel):
     title_must_include_all: list[str]
     title_must_include_any: list[str]
     max_print_run: int | None
+    ending_within: timedelta | None
+    max_bid_count: int | None
     seller_min_feedback_score: int | None
     max_total_price: Decimal | None
 
@@ -389,6 +397,12 @@ class ResolvedSearch(_ConfigModel):
             raise ValueError(f"{where}: at most {MAX_EXCLUDE_SELLERS} entries in 'exclude_sellers'")
         if self.sellers and self.exclude_sellers:
             raise ValueError(f"{where}: 'sellers' and 'exclude_sellers' are mutually exclusive")
+
+        if self.ending_within is not None and "AUCTION" not in self.buying_options:
+            raise ValueError(
+                f"{where}: 'ending_within' watches auctions ending soon, so "
+                "'buying_options' must include AUCTION"
+            )
 
         if self.seed_max_results < self.max_results:
             raise ValueError(

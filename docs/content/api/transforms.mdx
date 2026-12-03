@@ -321,13 +321,16 @@ eBay's grammar: space-separated terms are ANDed, ``(a, b)`` is an OR group,
 matches when any alternative does. Lowercased for the substring checks.
 ```
 
-#### `build_browse_filter(search: ResolvedSearch) -> str | None`
+#### `build_browse_filter(search: ResolvedSearch, *, now: datetime | None=None) -> str | None`
 
 ```
 Build the Browse ``filter`` string, or None when nothing is filtered.
 
 Returns None rather than "" because BrowseClient tests the value for
 truthiness before forwarding it.
+
+``now`` anchors ``ending_within`` (the only time-relative clause); it
+defaults to the current time, which is what a live run wants.
 ```
 
 #### `build_aspect_filter(search: ResolvedSearch) -> str | None`

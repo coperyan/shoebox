@@ -216,6 +216,7 @@ filter consumes result slots: fetch 200 items with a post-filter that rejects
 | `delivery_country` | `deliveryCountry:US` |
 | `sellers` / `exclude_sellers` | `sellers:{…}` / `excludeSellers:{…}` — mutually exclusive; caps 250 / 100 |
 | `free_shipping_only` | `maxDeliveryCost:0` |
+| `ending_within` (e.g. `4h`) | `itemEndDate:[..(run time + 4h)]` — only listings ending that soon. Needs `AUCTION` in `buying_options` |
 | `aspects` | separate `aspect_filter` parameter |
 
 **Post-filtered in Python** (`transforms/search_filters.py`) — costs result
@@ -232,7 +233,8 @@ slots:
 | `max_print_run` | Only listings whose title shows a serial number at or below this print run: `1/1`, `5/10`, `#/10`, `#'d to 10`, `1 of 1`, Superfractor and Printing Plate (both always 1/1). A title with no readable serial is rejected. Dates (`1/1/21`), decimals and copy-above-run typos (`904/562`) are not read as serials (`transforms/serial_numbers.py`) |
 | `seller_min_feedback_score` | No seller-quality filter exists. A seller with unknown feedback fails a threshold you explicitly asked for |
 | `item_location_countries` (2+) | `itemLocationCountry` takes a single value |
-| `max_total_price` | eBay filters item price and delivery cost independently; their *sum* needs Python |
+| `max_total_price` | eBay filters item price and delivery cost independently; their *sum* needs Python. An auction counts its current bid |
+| `max_bid_count` | No bid-count filter exists. Auctions with more bids so far are dropped (eBay sends `0` for none); Buy It Now listings in the same results are not held to it |
 
 Title matching is case-insensitive and anchored at the **start of a word**
 when a term starts with a letter or digit: `lot` matches "Lot" and "Lots" but
@@ -294,6 +296,28 @@ an aspect and value already under `aspects`, and the search must keep
 `verify_aspects: true` (the load fails otherwise — the rule would silently do
 nothing). It is per search, not inheritable; a YAML anchor (`&team_rules` /
 `*team_rules`) shares one block across searches.
+
+#### Auctions about to end cheaply
+
+`ending_within` and `max_bid_count` turn a search into an "ending soon, still
+cheap" watch. Give it its own channel: it has its own seen list there, so an
+auction already posted when it was listed is posted again near its end.
+
+```yaml
+- name: autos_ending_cheap
+  query: "Auto"
+  channel: ending_soon
+  buying_options: [AUCTION]
+  sort: endingSoonest
+  ending_within: 4h   # sent to eBay as itemEndDate
+  max_bid_count: 2    # few bidders so far
+  price: {max: 40}    # an auction's price is its current bid
+  interval: 30m       # every auction is seen several times inside the window
+```
+
+Each listing still posts once per channel, the first run it is inside the
+window, and the alert shows the bid count next to the current bid
+(`$12.50 (no bids) · Auction · _3h 12m left_`).
 
 ---
 

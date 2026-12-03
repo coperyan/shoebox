@@ -284,6 +284,7 @@ item_web_url: str | None = None
 item_end_date: str | None = None
 item_origin_date: str | None = None
 current_bid_price: ItemPrice | None = None
+bid_count: int | None = None
 shipping_options: list[ShippingCost] = Field(default_factory=list)
 epid: str | None = None
 item_group_href: str | None = None
@@ -936,6 +937,8 @@ title_exclude_regex: list[str] = Field(default_factory=list)
 title_must_include_all: list[str] = Field(default_factory=list)
 title_must_include_any: list[str] = Field(default_factory=list)
 max_print_run: int | None = Field(default=None, ge=1)
+ending_within: Interval | None = None
+max_bid_count: int | None = Field(default=None, ge=0)
 seller_min_feedback_score: int | None = None
 max_total_price: Decimal | None = None
 prune_seen_after_days: int = Field(default=90, ge=1)
@@ -981,6 +984,8 @@ title_exclude_regex: list[str] | None = None
 title_must_include_all: list[str] | None = None
 title_must_include_any: list[str] | None = None
 max_print_run: int | None = Field(default=None, ge=1)
+ending_within: Interval | None = None
+max_bid_count: int | None = Field(default=None, ge=0)
 seller_min_feedback_score: int | None = None
 max_total_price: Decimal | None = None
 prune_seen_after_days: int | None = Field(default=None, ge=1)
@@ -1026,6 +1031,8 @@ title_exclude_regex: list[str]
 title_must_include_all: list[str]
 title_must_include_any: list[str]
 max_print_run: int | None
+ending_within: timedelta | None
+max_bid_count: int | None
 seller_min_feedback_score: int | None
 max_total_price: Decimal | None
 prune_seen_after_days: int

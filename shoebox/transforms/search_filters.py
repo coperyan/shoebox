@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import lru_cache
 
@@ -91,11 +92,14 @@ def _set_clause(field: str, values: list[str]) -> str:
     return f"{field}:{{{'|'.join(sorted(values))}}}"
 
 
-def build_browse_filter(search: ResolvedSearch) -> str | None:
+def build_browse_filter(search: ResolvedSearch, *, now: datetime | None = None) -> str | None:
     """Build the Browse ``filter`` string, or None when nothing is filtered.
 
     Returns None rather than "" because BrowseClient tests the value for
     truthiness before forwarding it.
+
+    ``now`` anchors ``ending_within`` (the only time-relative clause); it
+    defaults to the current time, which is what a live run wants.
     """
     clauses: list[str] = []
 
@@ -129,6 +133,10 @@ def build_browse_filter(search: ResolvedSearch) -> str | None:
 
     if search.free_shipping_only:
         clauses.append("maxDeliveryCost:0")
+
+    if search.ending_within is not None:
+        end = (now or datetime.now(UTC)) + search.ending_within
+        clauses.append(f"itemEndDate:[..{end.astimezone(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}]")
 
     return ",".join(clauses) if clauses else None
 
@@ -212,6 +220,13 @@ def rejection_reason(item: ItemSummary, search: ResolvedSearch) -> str | None:
     ):
         return "title_must_include_any: matched none"
 
+    # Bids only exist on auctions; a Buy It Now listing in the same results
+    # isn't held to it. eBay sends 0 for no bids, so a missing count is 0 too.
+    if search.max_bid_count is not None and item.is_auction:
+        bids = item.bid_count or 0
+        if bids > search.max_bid_count:
+            return f"max_bid_count: {bids} bids > {search.max_bid_count}"
+
     if search.max_print_run is not None:
         run = print_run(item.title)
         if run is None:
@@ -234,7 +249,8 @@ def rejection_reason(item: ItemSummary, search: ResolvedSearch) -> str | None:
             return f"item_location_countries: {country or 'unknown'} not allowed"
 
     if search.max_total_price is not None:
-        price = item.price_decimal
+        # An auction's summary carries its price as current_bid_price only.
+        price = item.price_decimal if item.price_decimal is not None else item.current_bid_decimal
         if price is None:
             return "max_total_price: price unknown"
         total = price + (cheapest_shipping(item) or Decimal(0))
