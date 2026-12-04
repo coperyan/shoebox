@@ -531,14 +531,7 @@ def main(
     schedule_tz: str = "America/New_York",
     quiet_hours: tuple[int, int] | None = (1, 6),
 ) -> pd.DataFrame:
-    ebay_api = EbayClient()
-    settings = get_settings()
-    gcs_client = GCSClient() if apply else None
-    service = ListingService(ebay_api, gcs_client)
-
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = Path(settings.paths.exports_dir) / "refresh_snapshots" / stamp
-
+    # Validate the schedule before touching eBay, so a bad one changes nothing.
     if schedule_every is not None and plan_path is None:
         raise ValueError("scheduling applies only to --from-plan runs")
     slots = (
@@ -548,6 +541,14 @@ def main(
         if schedule_every
         else None
     )
+
+    ebay_api = EbayClient()
+    settings = get_settings()
+    gcs_client = GCSClient() if apply else None
+    service = ListingService(ebay_api, gcs_client)
+
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    run_dir = Path(settings.paths.exports_dir) / "refresh_snapshots" / stamp
 
     if plan_path is not None:
         plan = load_price_plan(plan_path, group=group)
