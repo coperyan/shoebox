@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not a cut or under $0.99. `--group` picks a test group (e.g. `treat`);
   `--limit` spreads a round over several runs (`deferred` rows are picked up
   by the next). Best-offer thresholds at or above the new price are dropped.
+  Plan runs leave promoted-listing ads to automated campaigns (no ad deleted
+  or created). `--schedule-every MINUTES` staggers the recreated listings'
+  start times (`listingStartDate`), skipping `--quiet-hours` (default 1-6,
+  in `--schedule-tz`, default Eastern); `--schedule-start` sets the first
+  slot. `--restore` lists at once when a snapshot's scheduled start has passed.
 
 - **Saved searches: price-drop alerts.** `price_drop_pct` re-posts a Buy It
   Now listing the search already posted, to `price_drop_channel`, once its

@@ -222,6 +222,30 @@ def main() -> None:
         "--group", help="--from-plan: only rows whose test_group matches (e.g. treat)"
     )
     p_refresh.add_argument(
+        "--schedule-every",
+        type=int,
+        metavar="MINUTES",
+        help="--from-plan: schedule the recreated listings to start this many minutes apart",
+    )
+    p_refresh.add_argument(
+        "--schedule-start",
+        metavar="'YYYY-MM-DD HH:MM'",
+        help="--schedule-every: first slot, local to --schedule-tz (default: next hour, "
+        "at least 30 min out)",
+    )
+    p_refresh.add_argument(
+        "--schedule-tz",
+        default="America/New_York",
+        help="--schedule-every: time zone for --schedule-start and --quiet-hours",
+    )
+    p_refresh.add_argument(
+        "--quiet-hours",
+        default="1-6",
+        metavar="START-END",
+        help="--schedule-every: local hours with no start slots (default 1-6, i.e. 1:00-5:59); "
+        "'none' to allow any hour",
+    )
+    p_refresh.add_argument(
         "--restore",
         metavar="PATH",
         help="Recreate listings from a snapshot file or run directory left by a failed refresh",
@@ -707,12 +731,30 @@ def main() -> None:
         return
 
     if args.cmd == "refresh-listings":
+        from datetime import datetime
+
         from shoebox.pipelines import refresh_listings
 
         if args.from_plan and (args.sku or args.item_id or args.aged or args.restore):
             parser.error("--from-plan can't be combined with --sku/--item-id/--aged/--restore")
         if args.group and not args.from_plan:
             parser.error("--group only applies with --from-plan")
+        if args.schedule_every is not None and not args.from_plan:
+            parser.error("--schedule-every only applies with --from-plan")
+        if args.schedule_start and args.schedule_every is None:
+            parser.error("--schedule-start needs --schedule-every")
+        quiet_hours = None
+        if args.quiet_hours.lower() != "none":
+            try:
+                quiet_hours = refresh_listings.parse_quiet_hours(args.quiet_hours)
+            except ValueError as e:
+                parser.error(str(e))
+        schedule_start = None
+        if args.schedule_start:
+            try:
+                schedule_start = datetime.strptime(args.schedule_start, "%Y-%m-%d %H:%M")
+            except ValueError:
+                parser.error("--schedule-start must look like '2026-12-05 09:00'")
         if args.restore:
             refresh_listings.restore(Path(args.restore))
         else:
@@ -728,6 +770,10 @@ def main() -> None:
                 apply=args.apply,
                 plan_path=Path(args.from_plan) if args.from_plan else None,
                 group=args.group,
+                schedule_every=args.schedule_every,
+                schedule_start=schedule_start,
+                schedule_tz=args.schedule_tz,
+                quiet_hours=quiet_hours,
             )
         return
 

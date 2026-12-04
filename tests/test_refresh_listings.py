@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
+from itertools import islice
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
@@ -11,6 +15,7 @@ from shoebox.clients.ebay.errors import EbayClientError
 from shoebox.models.ebay.inventory_item import InventoryItem
 from shoebox.models.ebay.offer import Offer
 from shoebox.pipelines import refresh_listings
+from shoebox.pipelines.refresh_listings import schedule_slots
 from shoebox.services.listings import ListingService
 from shoebox.transforms.listing_builder import refresh_inventory_item_body, round_trip_offer_body
 
@@ -485,3 +490,172 @@ class TestPlanRun:
         assert report.loc["999", "status"] == "refreshed"
         assert set(report.loc[["888", "666", "555"], "status"]) == {"deferred"}
         assert revised == []
+
+
+ET = ZoneInfo("America/New_York")
+
+
+def _et(text):
+    return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=ET)
+
+
+class TestScheduleSlots:
+    def _take(self, n, **kw):
+        return [t.astimezone(ET).strftime("%m-%d %H:%M") for t in islice(schedule_slots(**kw), n)]
+
+    def test_hourly_slots_skip_the_quiet_hours(self):
+        slots = self._take(5, every_minutes=60, start=datetime(2026, 12, 4, 23, 0))
+        assert slots == ["12-04 23:00", "12-05 00:00", "12-05 06:00", "12-05 07:00", "12-05 08:00"]
+
+    def test_slots_are_utc(self):
+        first = next(schedule_slots(every_minutes=60, start=datetime(2026, 12, 5, 9, 0)))
+        assert first.tzinfo == UTC and first.hour == 14  # 9am EST
+
+    def test_default_start_is_the_next_hour_with_some_lead(self):
+        now = _et("2026-12-04 14:40")
+        assert self._take(1, every_minutes=60, now=now) == ["12-04 16:00"]
+        assert self._take(1, every_minutes=60, now=_et("2026-12-04 14:10")) == ["12-04 15:00"]
+
+    def test_default_start_skips_quiet_hours_too(self):
+        assert self._take(1, every_minutes=60, now=_et("2026-12-05 00:50")) == ["12-05 06:00"]
+
+    def test_no_quiet_hours(self):
+        slots = self._take(3, every_minutes=60, quiet=None, start=datetime(2026, 12, 5, 0, 0))
+        assert slots == ["12-05 00:00", "12-05 01:00", "12-05 02:00"]
+
+    def test_quiet_hours_may_wrap_midnight(self):
+        slots = self._take(3, every_minutes=60, quiet=(23, 7), start=datetime(2026, 12, 4, 22, 0))
+        assert slots == ["12-04 22:00", "12-05 07:00", "12-05 08:00"]
+
+    def test_daylight_saving_change_keeps_even_spacing(self):
+        # 2027-03-14 2:00 EST -> 3:00 EDT; quiet hours off to watch the jump.
+        slots = list(
+            islice(
+                schedule_slots(every_minutes=60, quiet=None, start=datetime(2027, 3, 14, 0, 0)), 4
+            )
+        )
+        gaps = {(b - a).total_seconds() for a, b in zip(slots, slots[1:], strict=False)}
+        assert gaps == {3600}
+
+    def test_a_past_start_is_refused_up_front(self):
+        with pytest.raises(ValueError, match="not in the future"):
+            schedule_slots(every_minutes=60, start=datetime(2020, 1, 1, 9, 0))
+
+    def test_interval_must_be_positive(self):
+        with pytest.raises(ValueError):
+            schedule_slots(every_minutes=0)
+
+
+class TestParseQuietHours:
+    def test_parses(self):
+        assert refresh_listings.parse_quiet_hours("1-6") == (1, 6)
+        assert refresh_listings.parse_quiet_hours("23-7") == (23, 7)
+
+    @pytest.mark.parametrize("text", ["1", "a-b", "6-6", "1-25"])
+    def test_refuses_nonsense(self, text):
+        with pytest.raises(ValueError):
+            refresh_listings.parse_quiet_hours(text)
+
+
+class TestScheduledPlanRun:
+    _run = TestPlanRun._run
+    _setup = TestPlanRun._setup
+
+    def _scheduled_setup(self):
+        active, offers, plan_rows = self._setup()
+        active.append(_live("444", "SKU4", 3.49))
+        offers["SKU4"] = {
+            **OFFER_RAW,
+            "sku": "SKU4",
+            "listing": {"listing_id": "444", "listing_status": "ACTIVE"},
+        }
+        plan_rows.append({"item_id": "444", "current_price": 3.49, "new_price": 2.99})
+        return active, offers, plan_rows
+
+    def test_refreshes_take_slots_and_revisions_go_now(self, monkeypatch, tmp_path):
+        active, offers, plan_rows = self._scheduled_setup()
+        ebay, revised = _plan_ebay(active, offers)
+        ebay.marketing = SimpleNamespace(
+            get_campaign_ads=lambda: [
+                {"campaign_id": "C1", "ad_id": "A1", "listing_id": "999", "bid_percentage": "12.5"}
+            ]
+        )
+        report, refreshed = self._run(
+            monkeypatch,
+            tmp_path,
+            ebay,
+            plan_rows,
+            apply=True,
+            schedule_every=60,
+            schedule_start=datetime(2099, 1, 1, 0, 0),
+        )
+        # Price-descending: 999 ($4.99) gets the first slot, 444 ($3.49) the next
+        # one after the 1-6am quiet hours.
+        assert [s["offer_body"]["listingStartDate"] for s in refreshed] == [
+            "2099-01-01T05:00:00.000Z",
+            "2099-01-01T11:00:00.000Z",
+        ]
+        assert report.loc["444", "scheduled_start_local"] == "2099-01-01 06:00 EST"
+        # Automated campaigns own promotion: no ad deleted or created.
+        assert all(s["ad_id"] is None and s["campaign_id"] is None for s in refreshed)
+        # In-place revisions can't be scheduled; they apply at once with no slot.
+        assert sorted(revised) == [("555", 1.49), ("666", 1.49), ("888", 1.99)]
+        assert report.loc[["888", "666", "555"], "scheduled_start_utc"].isna().all()
+
+    def test_preview_reports_the_schedule(self, monkeypatch, tmp_path):
+        active, offers, plan_rows = self._scheduled_setup()
+        ebay, revised = _plan_ebay(active, offers)
+        report, refreshed = self._run(
+            monkeypatch,
+            tmp_path,
+            ebay,
+            plan_rows,
+            schedule_every=90,
+            schedule_start=datetime(2099, 1, 1, 9, 0),
+        )
+        assert refreshed == [] and revised == []
+        assert list(report.loc[["999", "444"], "scheduled_start_local"]) == [
+            "2099-01-01 09:00 EST",
+            "2099-01-01 10:30 EST",
+        ]
+
+    def test_scheduling_needs_a_plan(self):
+        with pytest.raises(ValueError, match="from-plan"):
+            refresh_listings.main(skus=["SKU1"], schedule_every=60)
+
+
+class TestRestoreScheduled:
+    def _snap(self, tmp_path, start):
+        snap = {
+            "sku": "SKU1",
+            "inventory_item_body": {},
+            "offer_body": {"sku": "SKU1", "listingStartDate": start},
+            "campaign_id": None,
+        }
+        path = tmp_path / "SKU1.json"
+        path.write_text(json.dumps(snap))
+        return path
+
+    def _restore(self, monkeypatch, path):
+        seen = []
+
+        class FakeService:
+            def __init__(self, ebay):
+                pass
+
+            def recreate_listing(self, **kw):
+                seen.append(kw["offer_body"])
+                return {"publish": {"listingId": "1000"}}
+
+        monkeypatch.setattr(refresh_listings, "EbayClient", lambda: None)
+        monkeypatch.setattr(refresh_listings, "ListingService", FakeService)
+        refresh_listings.restore(path)
+        return seen[0]
+
+    def test_a_passed_slot_relists_now(self, monkeypatch, tmp_path):
+        body = self._restore(monkeypatch, self._snap(tmp_path, "2020-01-01T05:00:00.000Z"))
+        assert "listingStartDate" not in body
+
+    def test_a_future_slot_is_kept(self, monkeypatch, tmp_path):
+        body = self._restore(monkeypatch, self._snap(tmp_path, "2099-01-01T05:00:00.000Z"))
+        assert body["listingStartDate"] == "2099-01-01T05:00:00.000Z"

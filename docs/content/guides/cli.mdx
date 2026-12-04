@@ -208,6 +208,10 @@ whose offer isn't live on the listing, are refused.
 | `--from-plan PATH` | Refresh the listings in a price plan **at their planned prices** (see below) |
 | `--group NAME` | With `--from-plan`: only rows whose `test_group` matches (e.g. `treat`) |
 | `--limit N` | Cap how many listings are refreshed (with `--from-plan`: changed) per run |
+| `--schedule-every MINUTES` | With `--from-plan`: schedule the recreated listings to start this many minutes apart |
+| `--schedule-start 'YYYY-MM-DD HH:MM'` | First slot, local to `--schedule-tz` (default: the next hour at least 30 min out) |
+| `--schedule-tz TZ` | Time zone for the slots and quiet hours (default `America/New_York`) |
+| `--quiet-hours START-END` | Local hours with no slot (default `1-6`: nothing 1:00–5:59; `none` for any hour) |
 | `--apply` | Actually delete and recreate on eBay |
 | `--restore PATH` | Recreate from a snapshot file, or every snapshot in a run directory (idempotent) |
 
@@ -247,6 +251,24 @@ have new item IDs and no longer match it, so a round can be spread over days:
 shoebox refresh-listings --from-plan markdown.xlsx --group treat             # preview all
 shoebox refresh-listings --from-plan markdown.xlsx --group treat --limit 12 --apply   # day 1
 shoebox refresh-listings --from-plan markdown.xlsx --group treat --limit 12 --apply   # day 2 ...
+```
+
+A plan run never touches promoted-listing ads: it deletes none and creates
+none, so the recreated listings are left to automated (rule-based) campaigns.
+
+**Staggered starts.** `--schedule-every 60` gives each recreated listing its
+own start time (the offer's `listingStartDate`) an hour after the previous
+one, highest price first, skipping `--quiet-hours` (1:00–5:59 am Eastern by
+default). The report adds `scheduled_start_utc` / `scheduled_start_local`.
+The old listing still ends when the run reaches it, so a card is off eBay
+until its slot comes up — run the whole round at once (no `--limit`) so the
+slots stay continuous. Repricing in place can't be scheduled; those rows take
+effect immediately. If a run is restored after a slot has passed,
+`--restore` lists that card at once instead.
+
+```bash
+shoebox refresh-listings --from-plan markdown.xlsx --group treat --schedule-every 60           # preview the slots
+shoebox refresh-listings --from-plan markdown.xlsx --group treat --schedule-every 60 --apply
 ```
 
 ### `end-oos-listings`

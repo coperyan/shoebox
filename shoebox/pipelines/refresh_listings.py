@@ -34,15 +34,24 @@ when the planned price isn't a cut or is under eBay's $0.99 minimum.
 ``limit`` caps how many listings one run changes; re-running the same plan
 continues where the last run stopped, because refreshed listings have new
 item IDs and no longer match it.
+
+A plan run leaves promoted-listing ads alone (automated campaigns pick the new
+listings up). With ``schedule_every`` the recreated listings are scheduled to
+start that many minutes apart instead of going live at once, skipping the
+quiet hours (local to ``schedule_tz``). The old listing still ends when the
+run reaches it, so a card is off eBay until its slot. Repricing in place
+can't be scheduled and takes effect immediately.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -239,6 +248,69 @@ def drop_unreachable_best_offer_prices(offer_body: dict[str, Any], price: float)
     return dropped
 
 
+def parse_quiet_hours(text: str) -> tuple[int, int]:
+    """``"1-6"`` -> (1, 6): local hours [1:00, 6:00) get no start slot."""
+    try:
+        start, end = (int(x) for x in text.split("-"))
+    except ValueError as e:
+        raise ValueError(f"quiet hours must look like 1-6; got {text!r}") from e
+    if not (0 <= start <= 23 and 0 <= end <= 24 and start != end):
+        raise ValueError(f"quiet hours must be two distinct hours 0-24; got {text!r}")
+    return start, end
+
+
+def _in_quiet_hours(local: datetime, quiet: tuple[int, int] | None) -> bool:
+    if not quiet:
+        return False
+    start, end = quiet
+    hour = local.hour
+    return start <= hour < end if start < end else hour >= start or hour < end
+
+
+def schedule_slots(
+    *,
+    every_minutes: int,
+    tz: str = "America/New_York",
+    quiet: tuple[int, int] | None = (1, 6),
+    start: datetime | None = None,
+    now: datetime | None = None,
+    lead_minutes: int = 30,
+) -> Iterator[datetime]:
+    """Endless listing start times (UTC), ``every_minutes`` apart, none in quiet hours.
+
+    ``start`` is a local time in ``tz`` (naive or aware); by default the first
+    top of the hour at least ``lead_minutes`` from ``now``, so the run has time
+    to publish before its first slot comes due.
+    """
+    if every_minutes <= 0:
+        raise ValueError("every_minutes must be positive")
+    zone = ZoneInfo(tz)
+    now = (now or datetime.now(UTC)).astimezone(zone)
+    if start is None:
+        t = (now + timedelta(minutes=lead_minutes)).replace(minute=0, second=0, microsecond=0)
+        if t < now + timedelta(minutes=lead_minutes):
+            t += timedelta(hours=1)
+    else:
+        t = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
+        if t <= now:
+            raise ValueError(f"schedule start {t.isoformat()} is not in the future")
+    return _slots_from(t, timedelta(minutes=every_minutes), zone, quiet)
+
+
+def _slots_from(
+    t: datetime, step: timedelta, zone: ZoneInfo, quiet: tuple[int, int] | None
+) -> Iterator[datetime]:
+    while True:
+        if not _in_quiet_hours(t, quiet):
+            yield t.astimezone(UTC)
+        # Step in absolute time and re-localize, so DST shifts can't double a slot.
+        t = (t.astimezone(UTC) + step).astimezone(zone)
+
+
+def _ebay_time(t: datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
 def _none_if_nan(value: Any) -> Any:
     return None if value is None or (isinstance(value, float) and pd.isna(value)) else value
 
@@ -334,6 +406,11 @@ def restore(path: Path) -> list[dict[str, Any]]:
     results = []
     for f in files:
         snap = json.loads(f.read_text(encoding="utf-8"))
+        start = (snap.get("offer_body") or {}).get("listingStartDate")
+        if start and datetime.fromisoformat(start.replace("Z", "+00:00")) <= datetime.now(UTC):
+            # A scheduled slot that has passed: eBay refuses past start dates.
+            snap["offer_body"].pop("listingStartDate")
+            logger.info("sku=%s: scheduled start %s has passed; listing now", snap["sku"], start)
         try:
             out = service.recreate_listing(
                 sku=snap["sku"],
@@ -370,8 +447,12 @@ def _apply_planned_row(
     service: ListingService,
     run_dir: Path,
     apply: bool,
+    slots: Iterator[datetime] | None = None,
 ) -> None:
-    """Refresh one planned listing at its new price, or reprice it in place."""
+    """Refresh one planned listing at its new price, or reprice it in place.
+
+    With ``slots``, a refreshed listing takes the next start time from it.
+    """
     new_price = float(row["new_price"])
     route = ROUTE_REVISE if not _none_if_nan(row.get("sku")) else ROUTE_REFRESH
     snapshot = None
@@ -403,13 +484,20 @@ def _apply_planned_row(
         return
 
     entry["dropped_best_offer_prices"] = "; ".join(snapshot["dropped_best_offer_prices"])
+    # Promotions are left to the automated campaigns: no ad deleted or created.
+    snapshot["ad_id"] = snapshot["campaign_id"] = None
+    if slots is not None:
+        slot = next(slots)
+        snapshot["offer_body"]["listingStartDate"] = _ebay_time(slot)
+        entry["scheduled_start_utc"] = _ebay_time(slot)
     snap_path = write_snapshot(snapshot, run_dir)
     entry["snapshot"] = str(snap_path)
     if not apply:
         logger.info(
-            "[preview] Would delete + recreate sku=%s at $%.2f (%s)",
+            "[preview] Would delete + recreate sku=%s at $%.2f%s (%s)",
             row["sku"],
             new_price,
+            f", starting {entry['scheduled_start_utc']}" if slots is not None else "",
             snap_path,
         )
         entry["status"] = "preview"
@@ -438,6 +526,10 @@ def main(
     apply: bool = False,
     plan_path: Path | None = None,
     group: str | None = None,
+    schedule_every: int | None = None,
+    schedule_start: datetime | None = None,
+    schedule_tz: str = "America/New_York",
+    quiet_hours: tuple[int, int] | None = (1, 6),
 ) -> pd.DataFrame:
     ebay_api = EbayClient()
     settings = get_settings()
@@ -446,6 +538,16 @@ def main(
 
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = Path(settings.paths.exports_dir) / "refresh_snapshots" / stamp
+
+    if schedule_every is not None and plan_path is None:
+        raise ValueError("scheduling applies only to --from-plan runs")
+    slots = (
+        schedule_slots(
+            every_minutes=schedule_every, tz=schedule_tz, quiet=quiet_hours, start=schedule_start
+        )
+        if schedule_every
+        else None
+    )
 
     if plan_path is not None:
         plan = load_price_plan(plan_path, group=group)
@@ -483,7 +585,9 @@ def main(
                 entry["status"] = "skipped"
                 entry["reason"] = row["skip_reason"]
                 logger.info(
-                    "Skipping %s: %s", row.get("title") or row["item_id"], row["skip_reason"]
+                    "Skipping %s: %s",
+                    _none_if_nan(row.get("title")) or row["item_id"],
+                    row["skip_reason"],
                 )
                 report.append(entry)
                 continue
@@ -504,6 +608,7 @@ def main(
                     service=service,
                     run_dir=run_dir,
                     apply=apply,
+                    slots=slots,
                 )
             except Exception as e:
                 entry["status"] = "failed"
@@ -554,6 +659,22 @@ def main(
         logger.info("Report: %s", run_dir / "report.csv")
         counts = report_df["status"].value_counts().to_dict()
         logger.info("Statuses: %s", counts)
+        if "scheduled_start_utc" in report_df.columns:
+            starts = pd.to_datetime(report_df["scheduled_start_utc"].dropna(), utc=True)
+            if not starts.empty:
+                zone = ZoneInfo(schedule_tz)
+                report_df["scheduled_start_local"] = (
+                    pd.to_datetime(report_df["scheduled_start_utc"], utc=True)
+                    .dt.tz_convert(zone)
+                    .dt.strftime("%Y-%m-%d %H:%M %Z")
+                )
+                report_df.to_csv(run_dir / "report.csv", index=False)
+                logger.info(
+                    "Scheduled %d listing(s) from %s to %s",
+                    len(starts),
+                    starts.min().tz_convert(zone).strftime("%a %b %d %H:%M %Z"),
+                    starts.max().tz_convert(zone).strftime("%a %b %d %H:%M %Z"),
+                )
         failed = counts.get("failed", 0)
         if failed:
             logger.warning("%d listing(s) failed to refresh", failed)
