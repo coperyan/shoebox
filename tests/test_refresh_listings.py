@@ -237,6 +237,12 @@ class TestBuildSnapshot:
         assert snap["ad_id"] is None and snap["campaign_id"] is None
         assert snap["original"]["offer"] == OFFER_RAW
 
+    def test_keeps_a_fractional_ad_rate(self):
+        row = self._row()
+        row["bid_percentage"] = "12.5"
+        snap = refresh_listings.build_snapshot(row, self._ebay(), None, settings=None, rehost=False)
+        assert snap["promote_rate"] == 12.5
+
     def test_refuses_an_offer_not_live_on_this_listing(self):
         with pytest.raises(EbayClientError, match="not live"):
             refresh_listings.build_snapshot(
@@ -254,3 +260,228 @@ class TestBuildSnapshot:
 def test_select_listings_needs_targets():
     with pytest.raises(ValueError):
         refresh_listings.select_listings(object())
+
+
+# ---------------------------------------------------------------------------
+# --from-plan: markdown rounds driven by a price plan
+# ---------------------------------------------------------------------------
+
+
+def _write_plan_csv(tmp_path, rows):
+    path = tmp_path / "plan.csv"
+    pd.DataFrame(rows).to_csv(path, index=False)
+    return path
+
+
+class TestLoadPricePlan:
+    def test_csv_with_workbook_headers_and_group_filter(self, tmp_path):
+        path = _write_plan_csv(
+            tmp_path,
+            [
+                {"Item ID": "111", "Current price": 2.49, "New price": 1.99, "Test group": "treat"},
+                {
+                    "Item ID": "222",
+                    "Current price": 3.99,
+                    "New price": 2.99,
+                    "Test group": "control",
+                },
+            ],
+        )
+        plan = refresh_listings.load_price_plan(path, group="TREAT")
+        assert plan.to_dict("records") == [
+            {"item_id": "111", "new_price": 1.99, "current_price": 2.49, "test_group": "treat"}
+        ]
+
+    def test_reads_the_cut_price_sheet_of_the_workbook(self, tmp_path):
+        path = tmp_path / "plan.xlsx"
+        with pd.ExcelWriter(path) as xw:
+            pd.DataFrame({"x": [1]}).to_excel(xw, sheet_name="Summary", index=False)
+            pd.DataFrame(
+                {"Item ID": ["860042940452"], "New price": [2.79], "Test group": ["treat"]}
+            ).to_excel(xw, sheet_name="Cut Price", index=False)
+        plan = refresh_listings.load_price_plan(path)
+        assert plan.loc[0, "item_id"] == "860042940452"
+        assert plan.loc[0, "new_price"] == 2.79
+
+    def test_duplicate_items_are_refused(self, tmp_path):
+        path = _write_plan_csv(tmp_path, [{"item_id": "1", "new_price": 1}] * 2)
+        with pytest.raises(ValueError, match="twice"):
+            refresh_listings.load_price_plan(path)
+
+    def test_group_needs_a_group_column(self, tmp_path):
+        path = _write_plan_csv(tmp_path, [{"item_id": "1", "new_price": 1.29}])
+        with pytest.raises(ValueError, match="test_group"):
+            refresh_listings.load_price_plan(path, group="treat")
+
+
+class TestPlanSkipReason:
+    def _row(self, **kw):
+        base = {"title": "2025 Topps Card", "price": 2.49, "new_price": 1.99, "watchers": 0}
+        return pd.Series({**base, **kw})
+
+    def test_a_valid_cut_passes(self):
+        assert refresh_listings.plan_skip_reason(self._row(current_price=2.49)) is None
+
+    @pytest.mark.parametrize(
+        ("overrides", "fragment"),
+        [
+            ({"title": "1987 Fleer Barry Bonds PSA 9"}, "PSA"),
+            ({"title": "1987 Fleer Barry Bonds psa 9"}, "PSA"),
+            ({"watchers": 2}, "watched"),
+            ({"current_price": 2.79}, "differs from the plan"),
+            ({"new_price": 0.89}, "minimum"),
+            ({"new_price": 2.49}, "not below"),
+            ({"new_price": float("nan")}, "no new price"),
+        ],
+    )
+    def test_reasons(self, overrides, fragment):
+        assert fragment in refresh_listings.plan_skip_reason(self._row(**overrides))
+
+    def test_graded_cards_are_skipped_even_when_watched_listings_are_allowed(self):
+        reason = refresh_listings.plan_skip_reason(
+            self._row(title="Willie Mays PSA 3", watchers=3), include_watched=True
+        )
+        assert "PSA" in reason
+
+
+def _plan_ebay(active, offers_by_sku=None):
+    """Fake EbayClient for plan runs: live listings, inventory offers, ads, Trading revise."""
+    offers_by_sku = offers_by_sku or {}
+    revised = []
+
+    def find_offer(sku):
+        raw = offers_by_sku.get(sku)
+        return Offer.from_api(raw) if raw else None
+
+    trading = SimpleNamespace(
+        get_active_listings=lambda: active,
+        get_item_details=lambda item_id: {"picture_urls": ["https://i/front"]},
+        revise_price=lambda item_id, price: revised.append((item_id, price)),
+    )
+    inventory = SimpleNamespace(
+        get_inventory_item=lambda sku: InventoryItem.from_api({**ITEM_RAW, "sku": sku}),
+        find_offer=find_offer,
+    )
+    marketing = SimpleNamespace(get_campaign_ads=lambda: [])
+    return SimpleNamespace(trading=trading, inventory=inventory, marketing=marketing), revised
+
+
+def _live(item_id, sku, price, title="2025 Topps Card", watchers=None):
+    return {
+        "item_id": item_id,
+        "sku": sku,
+        "title": title,
+        "price": str(price),
+        "watchers": watchers,
+    }
+
+
+class TestSelectFromPlan:
+    def test_joins_live_state_and_reports_missing_listings(self):
+        ebay, _ = _plan_ebay([_live("999", "SKU1", 4.99)])
+        plan = pd.DataFrame({"item_id": ["999", "404"], "new_price": [3.99, 1.99]})
+        df = refresh_listings.select_from_plan(ebay, plan)
+        by_id = df.set_index("item_id")
+        assert by_id.loc["999", "skip_reason"] is None
+        assert by_id.loc["999", "price"] == 4.99
+        assert "not an active listing" in by_id.loc["404", "skip_reason"]
+
+
+class TestPlanSnapshot:
+    def test_new_price_lands_on_the_offer_and_unreachable_thresholds_go(self):
+        offer = {
+            **OFFER_RAW,
+            "listing_policies": {
+                **OFFER_RAW["listing_policies"],
+                "best_offer_terms": {
+                    "best_offer_enabled": True,
+                    "auto_accept_price": {"value": "4.50", "currency": "USD"},
+                    "auto_decline_price": {"value": "3.00", "currency": "USD"},
+                },
+            },
+        }
+        ebay, _ = _plan_ebay([], {"SKU1": offer})
+        row = pd.Series({"sku": "SKU1", "item_id": "999", "title": "t", "price": 4.99})
+        snap = refresh_listings.build_snapshot(
+            row, ebay, None, settings=None, rehost=False, new_price=3.99
+        )
+        assert snap["offer_body"]["pricingSummary"]["price"]["value"] == 3.99
+        terms = snap["offer_body"]["listingPolicies"]["bestOfferTerms"]
+        assert "autoAcceptPrice" not in terms
+        assert terms["autoDeclinePrice"]["value"] == "3.00"
+        assert snap["dropped_best_offer_prices"] == ["autoAcceptPrice $4.50"]
+        assert snap["price"] == 4.99 and snap["new_price"] == 3.99
+
+
+class TestPlanRun:
+    def _run(self, monkeypatch, tmp_path, ebay, plan_rows, **kw):
+        monkeypatch.setattr(refresh_listings, "EbayClient", lambda: ebay)
+        monkeypatch.setattr(
+            refresh_listings,
+            "get_settings",
+            lambda: SimpleNamespace(paths=SimpleNamespace(exports_dir=str(tmp_path))),
+        )
+        refreshed = []
+        monkeypatch.setattr(
+            refresh_listings,
+            "refresh_one",
+            lambda snap, service: refreshed.append(snap) or "NEW-" + snap["item_id"],
+        )
+        monkeypatch.setattr(refresh_listings, "GCSClient", lambda: None)
+        monkeypatch.setattr(
+            refresh_listings, "rehost_live_pictures", lambda *a, **k: ["gs://front"]
+        )
+        plan = _write_plan_csv(tmp_path, plan_rows)
+        report = refresh_listings.main(plan_path=plan, **kw)
+        return report.set_index("old_item_id"), refreshed
+
+    def _setup(self):
+        active = [
+            _live("999", "SKU1", 4.99),
+            _live("888", None, 2.49),  # listed outside the Inventory API: no SKU
+            _live("777", "SKU7", 9.99, title="Barry Bonds PSA 9"),
+            _live("666", "SKU6", 1.99),  # SKU, but no Inventory API offer
+            _live("555", "SKU5", 1.79),  # its only offer is left on an older listing
+        ]
+        offers = {
+            "SKU1": {**OFFER_RAW, "sku": "SKU1"},
+            "SKU5": {**OFFER_RAW, "sku": "SKU5", "status": "UNPUBLISHED"},
+        }
+        plan_rows = [
+            {"item_id": "999", "current_price": 4.99, "new_price": 3.99},
+            {"item_id": "888", "current_price": 2.49, "new_price": 1.99},
+            {"item_id": "777", "current_price": 9.99, "new_price": 7.99},
+            {"item_id": "666", "current_price": 1.99, "new_price": 1.49},
+            {"item_id": "555", "current_price": 1.79, "new_price": 1.49},
+        ]
+        return active, offers, plan_rows
+
+    def test_preview_routes_without_touching_ebay(self, monkeypatch, tmp_path):
+        active, offers, plan_rows = self._setup()
+        ebay, revised = _plan_ebay(active, offers)
+        report, refreshed = self._run(monkeypatch, tmp_path, ebay, plan_rows)
+        assert report.loc["999", "route"] == "refresh"
+        assert report.loc["888", "route"] == "revise_in_place"
+        assert report.loc["666", "route"] == "revise_in_place"
+        assert report.loc["555", "route"] == "revise_in_place"
+        assert report.loc["777", "status"] == "skipped"
+        assert set(report.loc[["999", "888", "666", "555"], "status"]) == {"preview"}
+        assert revised == [] and refreshed == []
+
+    def test_apply_refreshes_at_the_new_price_and_revises_the_rest(self, monkeypatch, tmp_path):
+        active, offers, plan_rows = self._setup()
+        ebay, revised = _plan_ebay(active, offers)
+        report, refreshed = self._run(monkeypatch, tmp_path, ebay, plan_rows, apply=True)
+        assert [s["offer_body"]["pricingSummary"]["price"]["value"] for s in refreshed] == [3.99]
+        assert report.loc["999", "new_item_id"] == "NEW-999"
+        assert sorted(revised) == [("555", 1.49), ("666", 1.49), ("888", 1.99)]
+        assert "777" not in {i for i, _ in revised}
+
+    def test_limit_defers_the_rest(self, monkeypatch, tmp_path):
+        active, offers, plan_rows = self._setup()
+        ebay, revised = _plan_ebay(active, offers)
+        report, refreshed = self._run(monkeypatch, tmp_path, ebay, plan_rows, apply=True, limit=1)
+        # Highest price first; the skipped PSA card doesn't count toward the limit.
+        assert report.loc["999", "status"] == "refreshed"
+        assert set(report.loc[["888", "666", "555"], "status"]) == {"deferred"}
+        assert revised == []

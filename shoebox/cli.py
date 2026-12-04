@@ -213,6 +213,15 @@ def main() -> None:
         "--apply", action="store_true", help="Delete and recreate on eBay (default: preview only)"
     )
     p_refresh.add_argument(
+        "--from-plan",
+        metavar="PATH",
+        help="Refresh the listings in a price plan (CSV, or the markdown workbook's "
+        "'Cut Price' sheet) at their planned prices; SKU-less listings are repriced in place",
+    )
+    p_refresh.add_argument(
+        "--group", help="--from-plan: only rows whose test_group matches (e.g. treat)"
+    )
+    p_refresh.add_argument(
         "--restore",
         metavar="PATH",
         help="Recreate listings from a snapshot file or run directory left by a failed refresh",
@@ -700,6 +709,10 @@ def main() -> None:
     if args.cmd == "refresh-listings":
         from shoebox.pipelines import refresh_listings
 
+        if args.from_plan and (args.sku or args.item_id or args.aged or args.restore):
+            parser.error("--from-plan can't be combined with --sku/--item-id/--aged/--restore")
+        if args.group and not args.from_plan:
+            parser.error("--group only applies with --from-plan")
         if args.restore:
             refresh_listings.restore(Path(args.restore))
         else:
@@ -713,6 +726,8 @@ def main() -> None:
                 include_watched=args.include_watched,
                 limit=args.limit,
                 apply=args.apply,
+                plan_path=Path(args.from_plan) if args.from_plan else None,
+                group=args.group,
             )
         return
 

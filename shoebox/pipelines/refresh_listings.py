@@ -20,6 +20,20 @@ rebuilds the listing from that snapshot.
 What a refresh loses, by design: watchers, view and sales history, open best
 offers, and the listing's search standing. Watched listings are skipped unless
 ``include_watched`` is set.
+
+``--from-plan`` drives a markdown round from a price plan (a CSV, or the
+``Cut Price`` sheet of the markdown workbook): each planned listing is
+refreshed *at its planned price*, so the cut lands on a brand-new listing.
+Listings not run by a live Inventory API offer (no SKU, no offer, or an offer
+left on an older listing) can't be deleted and recreated through the API;
+they are repriced in place instead (Trading ``ReviseFixedPriceItem``).
+Planned rows are skipped -- with the reason in the report -- when the title
+names a PSA grade (graded cards are never repriced), the listing is watched,
+no longer active, or already priced differently from what the plan saw, or
+when the planned price isn't a cut or is under eBay's $0.99 minimum.
+``limit`` caps how many listings one run changes; re-running the same plan
+continues where the last run stopped, because refreshed listings have new
+item IDs and no longer match it.
 """
 
 from __future__ import annotations
@@ -45,6 +59,25 @@ logger = logging.getLogger(__name__)
 
 # Ad rate (percent) for a promoted listing whose old ad didn't report one.
 _DEFAULT_PROMOTE_RATE = 7
+
+# eBay's minimum fixed price.
+_MIN_PRICE = 0.99
+
+# Plan column names accepted, normalised to the names on the right.
+_PLAN_COLUMNS = {
+    "item_id": "item_id",
+    "item id": "item_id",
+    "new_price": "new_price",
+    "new price": "new_price",
+    "current_price": "current_price",
+    "current price": "current_price",
+    "test_group": "test_group",
+    "test group": "test_group",
+}
+_PLAN_SHEET = "Cut Price"
+
+ROUTE_REFRESH = "refresh"
+ROUTE_REVISE = "revise_in_place"
 
 
 def _campaign_ads(ebay_api: EbayClient) -> pd.DataFrame:
@@ -103,6 +136,109 @@ def select_listings(
     return df
 
 
+def load_price_plan(path: Path, *, group: str | None = None) -> pd.DataFrame:
+    """Read a price plan: one row per listing with ``item_id`` and ``new_price``.
+
+    A ``.csv``, or an ``.xlsx`` whose ``Cut Price`` sheet (the markdown
+    workbook's) holds the rows. ``current_price`` (the price the plan was
+    built against) and ``test_group`` are optional; ``group`` keeps only the
+    rows whose test group matches it.
+    """
+    path = Path(path)
+    if path.suffix.lower() in (".xlsx", ".xlsm"):
+        raw = pd.read_excel(path, sheet_name=_PLAN_SHEET, dtype={"Item ID": str, "item_id": str})
+    else:
+        raw = pd.read_csv(path, dtype={"Item ID": str, "item_id": str})
+    plan = raw.rename(columns=lambda c: _PLAN_COLUMNS.get(str(c).strip().lower(), c))
+    missing = {"item_id", "new_price"} - set(plan.columns)
+    if missing:
+        raise ValueError(f"{path}: plan needs columns {sorted(missing)}")
+    keep = [c for c in ("item_id", "new_price", "current_price", "test_group") if c in plan.columns]
+    plan = plan[keep].dropna(subset=["item_id"]).copy()
+    plan["item_id"] = plan["item_id"].astype(str).str.strip().str.removesuffix(".0")
+    plan["new_price"] = pd.to_numeric(plan["new_price"], errors="coerce")
+    if "current_price" in plan.columns:
+        plan["current_price"] = pd.to_numeric(plan["current_price"], errors="coerce")
+    if group is not None:
+        if "test_group" not in plan.columns:
+            raise ValueError(f"{path}: --group given but the plan has no test_group column")
+        plan = plan[plan["test_group"].astype(str).str.strip().str.lower() == group.lower()]
+    dupes = plan["item_id"][plan["item_id"].duplicated()]
+    if not dupes.empty:
+        raise ValueError(f"{path}: item IDs listed twice: {', '.join(sorted(set(dupes)))}")
+    return plan.reset_index(drop=True)
+
+
+def plan_skip_reason(row: pd.Series, *, include_watched: bool = False) -> str | None:
+    """Why a planned listing must not be repriced now, or None if it may be."""
+    title = str(row.get("title") or "")
+    if "psa" in title.lower():
+        return "graded (PSA) card: never repriced"
+    live = pd.to_numeric(row.get("price"), errors="coerce")
+    new = row.get("new_price")
+    if new is None or pd.isna(new):
+        return "plan has no new price"
+    watchers = pd.to_numeric(row.get("watchers"), errors="coerce")
+    if not include_watched and not pd.isna(watchers) and watchers > 0:
+        return f"watched by {int(watchers)}: a refresh would drop them (send an offer instead)"
+    planned_from = row.get("current_price")
+    if planned_from is not None and not pd.isna(planned_from) and abs(live - planned_from) > 0.005:
+        return f"live price ${live:.2f} differs from the plan's ${planned_from:.2f}; re-score it"
+    if new < _MIN_PRICE:
+        return f"planned ${new:.2f} is under eBay's ${_MIN_PRICE:.2f} minimum"
+    if new >= live - 0.005:
+        return f"planned ${new:.2f} is not below the live ${live:.2f}"
+    return None
+
+
+def select_from_plan(
+    ebay_api: EbayClient, plan: pd.DataFrame, *, include_watched: bool = False
+) -> pd.DataFrame:
+    """Planned listings joined to their live state, each with a ``skip_reason`` (or None).
+
+    Reads every active listing, SKU-less ones included (those are repriced in
+    place), so planned rows that are no longer live are reported, not lost.
+    """
+    live = pd.DataFrame(ebay_api.trading.get_active_listings())
+    if live.empty:
+        live = pd.DataFrame(columns=["item_id", "sku", "title", "price", "watchers"])
+    live["item_id"] = live["item_id"].astype(str)
+    df = plan.merge(live, on="item_id", how="left", indicator=True)
+    df["price"] = pd.to_numeric(df["price"], errors="coerce")
+    df = df.merge(_campaign_ads(ebay_api), how="left", left_on="item_id", right_on="listing_id")
+    df = df.drop_duplicates(subset="item_id")
+    # Set last, as plain objects: a merge would turn the None of a clean row into NaN.
+    df["skip_reason"] = pd.Series(
+        [
+            "not an active listing (sold or ended since the plan)"
+            if merged == "left_only"
+            else plan_skip_reason(row, include_watched=include_watched)
+            for merged, (_, row) in zip(df["_merge"], df.iterrows(), strict=True)
+        ],
+        index=df.index,
+        dtype=object,
+    )
+    df = df.drop(columns="_merge")
+    return df.sort_values(by="price", ascending=False, na_position="last").reset_index(drop=True)
+
+
+def drop_unreachable_best_offer_prices(offer_body: dict[str, Any], price: float) -> list[str]:
+    """Remove best-offer auto-accept/decline prices at or above ``price``.
+
+    eBay refuses an offer whose thresholds sit at or above its own price, so a
+    cut below an old threshold would otherwise fail on publish. Returns what
+    was dropped, for the report.
+    """
+    terms = (offer_body.get("listingPolicies") or {}).get("bestOfferTerms") or {}
+    dropped = []
+    for key in ("autoAcceptPrice", "autoDeclinePrice"):
+        value = pd.to_numeric((terms.get(key) or {}).get("value"), errors="coerce")
+        if not pd.isna(value) and value >= price - 0.005:
+            terms.pop(key)
+            dropped.append(f"{key} ${value:.2f}")
+    return dropped
+
+
 def _none_if_nan(value: Any) -> Any:
     return None if value is None or (isinstance(value, float) and pd.isna(value)) else value
 
@@ -114,11 +250,13 @@ def build_snapshot(
     settings,
     *,
     rehost: bool,
+    new_price: float | None = None,
 ) -> dict[str, Any]:
     """Everything needed to recreate a listing, gathered while it still exists.
 
     ``rehost`` copies the live pictures to GCS (needed to apply); a preview
-    leaves GCS alone and records the live picture URLs instead.
+    leaves GCS alone and records the live picture URLs instead. ``new_price``
+    recreates the listing at that price instead of its live one.
     """
     sku, item_id = row["sku"], str(row["item_id"])
 
@@ -144,6 +282,11 @@ def build_snapshot(
         image_urls = live_picture_urls(ebay_api, item_id)
 
     rate = _none_if_nan(row.get("bid_percentage"))
+    # Live price from GetMyeBaySelling, not the offer's own: a listing
+    # repriced in Seller Hub keeps the old value on its offer.
+    price = new_price if new_price is not None else _none_if_nan(row.get("price"))
+    offer_body = round_trip_offer_body(offer.raw, price=price)
+    dropped = drop_unreachable_best_offer_prices(offer_body, price) if new_price is not None else []
     return {
         "sku": sku,
         "item_id": item_id,
@@ -151,11 +294,13 @@ def build_snapshot(
         "price": _none_if_nan(row.get("price")),
         "ad_id": _none_if_nan(row.get("ad_id")),
         "campaign_id": _none_if_nan(row.get("campaign_id")),
-        "promote_rate": round(float(rate)) if rate else _DEFAULT_PROMOTE_RATE,
+        # eBay rates carry one decimal (12.5%); rounding to a whole number
+        # would quietly move the new ad off the old rate.
+        "promote_rate": round(float(rate), 1) if rate else _DEFAULT_PROMOTE_RATE,
         "inventory_item_body": refresh_inventory_item_body(item, image_urls),
-        # Live price from GetMyeBaySelling, not the offer's own: a listing
-        # repriced in Seller Hub keeps the old value on its offer.
-        "offer_body": round_trip_offer_body(offer.raw, price=_none_if_nan(row.get("price"))),
+        "new_price": new_price,
+        "dropped_best_offer_prices": dropped,
+        "offer_body": offer_body,
         "original": {"inventory_item": item.raw, "offer": offer.raw},
         "taken_at": datetime.now(UTC).isoformat(),
     }
@@ -207,6 +352,79 @@ def restore(path: Path) -> list[dict[str, Any]]:
     return results
 
 
+def _no_inventory_offer(e: Exception) -> bool:
+    """The live listing isn't run by an Inventory API offer: no offer on the SKU,
+    or the SKU's only offer belongs to some other (ended) listing, as happens
+    when a listing is relisted from Seller Hub. Either way only an in-place
+    revision reaches it."""
+    return isinstance(e, EbayClientError) and ("has no offer" in str(e) or "not live on" in str(e))
+
+
+def _apply_planned_row(
+    row: pd.Series,
+    entry: dict[str, Any],
+    *,
+    ebay_api: EbayClient,
+    gcs_client: GCSClient | None,
+    settings,
+    service: ListingService,
+    run_dir: Path,
+    apply: bool,
+) -> None:
+    """Refresh one planned listing at its new price, or reprice it in place."""
+    new_price = float(row["new_price"])
+    route = ROUTE_REVISE if not _none_if_nan(row.get("sku")) else ROUTE_REFRESH
+    snapshot = None
+    if route == ROUTE_REFRESH:
+        try:
+            snapshot = build_snapshot(
+                row, ebay_api, gcs_client, settings, rehost=apply, new_price=new_price
+            )
+        except EbayClientError as e:
+            if not _no_inventory_offer(e):
+                raise
+            route = ROUTE_REVISE
+    entry["route"] = route
+
+    if route == ROUTE_REVISE:
+        if not apply:
+            logger.info(
+                "[preview] Would reprice item %s in place: $%.2f -> $%.2f",
+                entry["old_item_id"],
+                row["price"],
+                new_price,
+            )
+            entry["status"] = "preview"
+            return
+        ebay_api.trading.revise_price(entry["old_item_id"], new_price)
+        entry["new_item_id"] = entry["old_item_id"]
+        entry["status"] = "repriced"
+        logger.info("Repriced item %s in place to $%.2f", entry["old_item_id"], new_price)
+        return
+
+    entry["dropped_best_offer_prices"] = "; ".join(snapshot["dropped_best_offer_prices"])
+    snap_path = write_snapshot(snapshot, run_dir)
+    entry["snapshot"] = str(snap_path)
+    if not apply:
+        logger.info(
+            "[preview] Would delete + recreate sku=%s at $%.2f (%s)",
+            row["sku"],
+            new_price,
+            snap_path,
+        )
+        entry["status"] = "preview"
+        return
+    entry["new_item_id"] = refresh_one(snapshot, service)
+    entry["status"] = "refreshed"
+    logger.info(
+        "Refreshed sku=%s at $%.2f: %s -> %s",
+        row["sku"],
+        new_price,
+        entry["old_item_id"],
+        entry["new_item_id"],
+    )
+
+
 def main(
     *,
     skus: list[str] | None = None,
@@ -218,32 +436,89 @@ def main(
     include_watched: bool = False,
     limit: int | None = None,
     apply: bool = False,
+    plan_path: Path | None = None,
+    group: str | None = None,
 ) -> pd.DataFrame:
     ebay_api = EbayClient()
     settings = get_settings()
     gcs_client = GCSClient() if apply else None
     service = ListingService(ebay_api, gcs_client)
 
-    df = select_listings(
-        ebay_api,
-        skus=skus,
-        item_ids=item_ids,
-        aged=aged,
-        min_age=min_age,
-        min_price=min_price,
-        min_impressions=min_impressions,
-        include_watched=include_watched,
-        limit=limit,
-    )
-    logger.info("Found %d listing(s) to refresh", len(df))
-
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = Path(settings.paths.exports_dir) / "refresh_snapshots" / stamp
 
+    if plan_path is not None:
+        plan = load_price_plan(plan_path, group=group)
+        df = select_from_plan(ebay_api, plan, include_watched=include_watched)
+        actionable = int(df["skip_reason"].isna().sum())
+        logger.info(
+            "Plan: %d row(s); %d to reprice, %d skipped", len(df), actionable, len(df) - actionable
+        )
+    else:
+        df = select_listings(
+            ebay_api,
+            skus=skus,
+            item_ids=item_ids,
+            aged=aged,
+            min_age=min_age,
+            min_price=min_price,
+            min_impressions=min_impressions,
+            include_watched=include_watched,
+            limit=limit,
+        )
+        logger.info("Found %d listing(s) to refresh", len(df))
+
     report = []
+    done = 0
     for index, row in df.iterrows():
+        entry = {
+            "sku": row.get("sku"),
+            "old_item_id": str(row["item_id"]),
+            "title": row.get("title"),
+        }
+        if plan_path is not None:
+            entry["old_price"] = _none_if_nan(row.get("price"))
+            entry["new_price"] = _none_if_nan(row.get("new_price"))
+            if _none_if_nan(row.get("skip_reason")):
+                entry["status"] = "skipped"
+                entry["reason"] = row["skip_reason"]
+                logger.info(
+                    "Skipping %s: %s", row.get("title") or row["item_id"], row["skip_reason"]
+                )
+                report.append(entry)
+                continue
+            if limit is not None and done >= limit:
+                entry["status"] = "deferred"
+                entry["reason"] = f"over --limit {limit}; re-run the plan to continue"
+                report.append(entry)
+                continue
+            done += 1
+            logger.info("[%d/%d] %s", index + 1, len(df), row["title"])
+            try:
+                _apply_planned_row(
+                    row,
+                    entry,
+                    ebay_api=ebay_api,
+                    gcs_client=gcs_client,
+                    settings=settings,
+                    service=service,
+                    run_dir=run_dir,
+                    apply=apply,
+                )
+            except Exception as e:
+                entry["status"] = "failed"
+                entry["error"] = str(e)
+                logger.warning("Failed: %s, error: %s", row["title"], e)
+                if entry.get("snapshot") and apply:
+                    logger.warning(
+                        "If the old listing is gone, rebuild it with: "
+                        "shoebox refresh-listings --restore %s",
+                        entry["snapshot"],
+                    )
+            report.append(entry)
+            continue
+
         logger.info("[%d/%d] %s", index + 1, len(df), row["title"])
-        entry = {"sku": row["sku"], "old_item_id": str(row["item_id"]), "title": row["title"]}
         try:
             snapshot = build_snapshot(row, ebay_api, gcs_client, settings, rehost=apply)
             snap_path = write_snapshot(snapshot, run_dir)
@@ -277,7 +552,9 @@ def main(
         run_dir.mkdir(parents=True, exist_ok=True)
         report_df.to_csv(run_dir / "report.csv", index=False)
         logger.info("Report: %s", run_dir / "report.csv")
-        failed = (report_df["status"] == "failed").sum()
+        counts = report_df["status"].value_counts().to_dict()
+        logger.info("Statuses: %s", counts)
+        failed = counts.get("failed", 0)
         if failed:
             logger.warning("%d listing(s) failed to refresh", failed)
     return report_df

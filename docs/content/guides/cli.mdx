@@ -205,7 +205,9 @@ whose offer isn't live on the listing, are refused.
 | `--sku` / `--item-id` | Listing(s) to refresh; repeat for more |
 | `--aged` | Pick listings by the relist criteria instead (`--min-age` 90, `--min-price` 2, `--min-impressions` 100) |
 | `--include-watched` | Refresh listings with watchers too |
-| `--limit N` | Cap how many listings are refreshed |
+| `--from-plan PATH` | Refresh the listings in a price plan **at their planned prices** (see below) |
+| `--group NAME` | With `--from-plan`: only rows whose `test_group` matches (e.g. `treat`) |
+| `--limit N` | Cap how many listings are refreshed (with `--from-plan`: changed) per run |
 | `--apply` | Actually delete and recreate on eBay |
 | `--restore PATH` | Recreate from a snapshot file, or every snapshot in a run directory (idempotent) |
 
@@ -214,6 +216,37 @@ shoebox refresh-listings --item-id 123456789012           # preview
 shoebox refresh-listings --item-id 123456789012 --apply
 shoebox refresh-listings --aged --limit 10 --apply
 shoebox refresh-listings --restore exports/refresh_snapshots/20261022T150000Z
+```
+
+#### Markdown rounds: `--from-plan`
+
+A price plan is a CSV, or an `.xlsx` whose `Cut Price` sheet holds the rows,
+with `item_id` and `new_price` columns (the headers `Item ID` / `New price`
+work too) and optionally `current_price` and `test_group`. Each planned
+listing is refreshed as a new listing at its new price, so the cut lands on a
+listing that gets eBay's new-listing exposure. A listing not run by a live
+Inventory API offer — no SKU, no offer, or an offer left on an older listing
+(relisted from Seller Hub) — can't be deleted and recreated through the API,
+so it is repriced in place (Trading `ReviseFixedPriceItem`; it keeps its item
+ID). `report.csv` gives each row's `route`, old and new price and status.
+
+A planned row is **skipped**, with the reason in the report, when:
+
+- its title contains "PSA" — graded cards are never repriced;
+- it has watchers (unless `--include-watched`) — send an offer instead;
+- it is no longer active, or its live price differs from the plan's
+  `current_price` — the plan is stale for it; re-score;
+- the new price is not below the live one, or under eBay's $0.99 minimum.
+
+Best-offer auto-accept/decline prices at or above the new price are dropped
+(eBay refuses them) and listed in the report. Rows past `--limit` are
+`deferred`; run the same plan again to continue — listings already refreshed
+have new item IDs and no longer match it, so a round can be spread over days:
+
+```bash
+shoebox refresh-listings --from-plan markdown.xlsx --group treat             # preview all
+shoebox refresh-listings --from-plan markdown.xlsx --group treat --limit 12 --apply   # day 1
+shoebox refresh-listings --from-plan markdown.xlsx --group treat --limit 12 --apply   # day 2 ...
 ```
 
 ### `end-oos-listings`
