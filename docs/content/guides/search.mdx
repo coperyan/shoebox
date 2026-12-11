@@ -527,6 +527,11 @@ matches in the channel — see
 **Failure summary**, posted only when something went wrong, plus a separate
 "bad config" message if the YAML fails to load (under cron nobody reads the log).
 
+**Quota pause**, posted once when eBay's daily Browse allowance runs out (or
+nearly does), and a **resumed** line on the first run after the reset — instead
+of a failure summary from every tick in between. See
+[Browse quota](#browse-quota).
+
 ### Price drops
 
 With `price_drop_pct` set, a Buy It Now listing the search already posted is
@@ -700,6 +705,36 @@ ORDER BY alerts DESC;
   fails rather than half-running a broken file — and the error goes to Slack.
 - **A failed flush is a warning, not a failure.** The buffer survives and
   retries next run.
+- **A transient eBay failure gets one retry.** The OAuth token call failing or
+  an eBay 5xx is retried once after 5 seconds before the search counts as
+  failed. Failure posts carry eBay's errorId and message, not the HTTP headers.
+
+### Browse quota
+
+Every saved search, aspect check, seed and price-drop sweep — and every
+`preview-search`, export or dry run on the same eBay app — draws on one daily
+Browse allowance. When it is gone every call fails with HTTP 429 /
+errorId 2001 until the window resets around midnight Pacific.
+
+Before each run that has something due, the watcher reads what is left from
+eBay's `getRateLimits` (a Developer Analytics call, not a Browse one) and logs
+it, and keeps the last reading in `quota_state.json` next to the run state:
+
+| Allowance left | What the run does |
+|---|---|
+| 15% or more | Runs as configured |
+| Under 15% | **Conserves**: each search runs at half its frequency, price-drop sweeps are skipped, and aspect checks are capped at 5 per search |
+| Under 50 calls | **Pauses** until eBay's reset time, leaving a small reserve for manual tools |
+
+A 429 mid-run stops the run at once (the rest would fail the same way) and
+pauses until the reset — eBay's reported reset time if there is one, otherwise
+the next midnight Pacific. Paused ticks skip without calling eBay; `--force`
+overrides the pause. If `getRateLimits` itself fails, the run goes ahead and
+the 429 handling is the backstop. The thresholds live in
+`shoebox/services/browse_quota.py`.
+
+After a long pause, searches whose last run is more than six intervals old
+re-seed silently on resume, as after any outage.
 
 ---
 

@@ -676,3 +676,26 @@ class TestGetPurchases:
         (row,) = client.get_purchases(now=self.NOW)
         assert row["tracking_number"] == "AAA, BBB"
         assert row["shipping_carrier"] == "USPS, UPS"
+
+
+class TestRevisePrice:
+    def test_sends_start_price_and_returns_it(self, monkeypatch):
+        client = _client(monkeypatch)
+        sent = []
+
+        def fake_call(self, *, call_name, body, site_id, compatibility_level, timeout=60):
+            sent.append((call_name, body))
+            return {"Ack": "Success", "ItemID": "123"}
+
+        monkeypatch.setattr(TradingClient, "_trading_call", fake_call)
+        out = client.revise_price("123", 1.5)
+        assert out == {"ack": "Success", "item_id": "123", "price": 1.5}
+        call_name, body = sent[0]
+        assert call_name == "ReviseFixedPriceItem"
+        assert "<ItemID>123</ItemID>" in body
+        assert '<StartPrice currencyID="USD">1.50</StartPrice>' in body
+
+    def test_refuses_prices_under_ebays_minimum(self, monkeypatch):
+        client = _client(monkeypatch)
+        with pytest.raises(ValueError, match="minimum"):
+            client.revise_price("123", 0.5)
