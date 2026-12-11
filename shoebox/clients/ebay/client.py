@@ -10,6 +10,7 @@ from .fulfillment import FulfillmentClient
 from .inventory import InventoryClient
 from .marketing import MarketingClient
 from .negotiation import NegotiationClient
+from .rate_limits import RateLimitsClient
 from .session import EbaySession, build_session
 from .stores import StoresClient
 from .trading import TradingClient
@@ -21,8 +22,9 @@ class EbayClient:
 
     This is a composition root, not a place for behavior: each attribute wraps
     one API (``inventory``, ``marketing``, ``stores``, ``browse``,
-    ``fulfillment``, ``analytics``, ``negotiation``, and the XML ``trading``
-    API), and workflows that span several of them live in ``shoebox.services``.
+    ``fulfillment``, ``analytics``, ``negotiation``, ``rate_limits``, and the
+    XML ``trading`` API), and workflows that span several of them live in
+    ``shoebox.services``.
 
     ``api`` is the underlying ``ebay_rest`` object with its errors translated
     to ``EbayApiError``. It is an escape hatch for one-off scripts that need a
@@ -40,6 +42,7 @@ class EbayClient:
         self.inventory = InventoryClient(self.session)
         self.marketing = MarketingClient(self.session)
         self.negotiation = NegotiationClient(self.session)
+        self.rate_limits = RateLimitsClient(self.session)
         self.stores = StoresClient(self.session)
 
     @functools.cached_property
