@@ -19,6 +19,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of a failure summary from every tick. Transient token/5xx errors get
   one retry, and failure posts show eBay's errorId and message rather than the
   full HTTP response.
+- **`refresh-listings --from-plan`.** Runs a markdown round from a price plan
+  (a CSV, or the `Cut Price` sheet of the markdown workbook): each listing is
+  refreshed as a new listing at its planned price, so the cut gets new-listing
+  exposure. Listings not run by a live Inventory API offer (no SKU, no offer,
+  or an offer left on an older, Seller Hub-relisted listing) are repriced in
+  place through the new `TradingClient.revise_price`. Rows are skipped, with
+  the reason in `report.csv`, for PSA-graded titles, watched listings,
+  listings no longer active or repriced since the plan, and prices that are
+  not a cut or under $0.99. `--group` picks a test group (e.g. `treat`);
+  `--limit` spreads a round over several runs (`deferred` rows are picked up
+  by the next). Best-offer thresholds at or above the new price are dropped.
+  Plan runs leave promoted-listing ads to automated campaigns (no ad deleted
+  or created). `--schedule-every MINUTES` staggers the recreated listings'
+  start times (`listingStartDate`), skipping `--quiet-hours` (default 1-6,
+  in `--schedule-tz`, default Eastern); `--schedule-start` sets the first
+  slot. `--restore` lists at once when a snapshot's scheduled start has passed.
 
 - **Saved searches: price-drop alerts.** `price_drop_pct` re-posts a Buy It
   Now listing the search already posted, to `price_drop_channel`, once its
@@ -126,6 +142,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `title_exclude`, `title_must_include_*` and `require_query_in_title`.
 
 ### Fixed
+
+- **`refresh-listings` ad rate.** A refreshed listing was re-promoted at its
+  old ad rate rounded to a whole number, so 12.5% ads came back at 12%. The
+  rate now keeps eBay's one decimal.
 
 - **Cloud Run deployment guide rendered inside out from the send-offers
   section on.** Its "run it outside the schedule" code block was never

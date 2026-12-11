@@ -1045,6 +1045,51 @@ class TradingClient:
             "title": title,
         }
 
+    def revise_price(
+        self,
+        item_id: str,
+        price: float,
+        *,
+        site_id: str = "0",  # 0 = US
+        compatibility_level: str = "1259",
+    ) -> dict[str, Any]:
+        """
+        Change the price of a fixed-price listing in place via Trading `ReviseFixedPriceItem`.
+
+        For listings with no Inventory API offer (made in Seller Hub or with the
+        Trading API); eBay rejects Trading revisions on Inventory-API listings.
+        The item keeps its ID, watchers and history.
+        """
+        price = round(float(price), 2)
+        if price < 0.99:
+            raise ValueError(f"eBay's minimum fixed price is $0.99; got ${price:.2f}")
+
+        body = f"""<?xml version="1.0" encoding="utf-8"?>
+                <ReviseFixedPriceItemRequest xmlns="{EBAY_NS}">
+                <RequesterCredentials>
+                    <eBayAuthToken>{self.token}</eBayAuthToken>
+                </RequesterCredentials>
+                <ErrorLanguage>en_US</ErrorLanguage>
+                <WarningLevel>High</WarningLevel>
+                <Item>
+                    <ItemID>{_xml_escape(str(item_id))}</ItemID>
+                    <StartPrice currencyID="USD">{price:.2f}</StartPrice>
+                </Item>
+                </ReviseFixedPriceItemRequest>"""
+
+        payload = self._trading_call(
+            call_name="ReviseFixedPriceItem",
+            body=body,
+            site_id=site_id,
+            compatibility_level=compatibility_level,
+        )
+
+        return {
+            "ack": payload.get("Ack", "Success"),
+            "item_id": payload.get("ItemID", item_id),
+            "price": price,
+        }
+
     def revise_store_category(
         self,
         item_id: str,

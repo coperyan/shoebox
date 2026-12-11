@@ -182,7 +182,7 @@ class MarketingClient:
         self,
         *,
         sku: str,
-        rate: int,
+        rate: float,
         campaign_id: str | None = None,
     ) -> Any:
         """
