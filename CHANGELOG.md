@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Saved searches: Browse quota awareness.** Each `watch-searches` run with
+  something due reads the remaining Browse allowance from eBay's
+  `getRateLimits` (new `EbayClient.rate_limits`) and stores it in
+  `quota_state.json`. Under 15% left it conserves (half frequency, no
+  price-drop sweeps, aspect checks capped at 5); under 50 calls it pauses
+  until the reset. A 429 (errorId 2001) stops the run at once and pauses until
+  the reset, with one Slack line for the pause and one when it resumes,
+  instead of a failure summary from every tick. Transient token/5xx errors get
+  one retry, and failure posts show eBay's errorId and message rather than the
+  full HTTP response.
+
 - **Saved searches: price-drop alerts.** `price_drop_pct` re-posts a Buy It
   Now listing the search already posted, to `price_drop_channel`, once its
   price is that many percent below the price it was posted at

@@ -330,3 +330,16 @@ def format_run_summary(failures: list[tuple[str, str]]) -> str:
     lines = [f"*⚠️ watch-searches: {len(failures)} search(es) failed*"]
     lines += [f"• `{name}` — {error}" for name, error in failures]
     return "\n".join(lines)
+
+
+def format_quota_paused(*, until: str, reason: str | None, ran: int, waiting: int) -> str:
+    """One line for the whole outage, instead of a failure post per tick."""
+    head = "*⏸️ watch-searches paused: eBay's daily Browse limit is (nearly) used up.*"
+    detail = f"{ran} search(es) ran this tick, {waiting} waiting. Resumes around {until}."
+    if reason:
+        detail += f"\n_{reason}_"
+    return f"{head}\n{detail}"
+
+
+def format_quota_resumed(*, since: str) -> str:
+    return f"*▶️ watch-searches resumed:* Browse quota reset (paused since {since})."

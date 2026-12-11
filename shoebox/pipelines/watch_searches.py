@@ -12,6 +12,11 @@ alerting system a duplicate is a shrug and a miss is the whole feature failing.
 
 **Commit per item, not per batch.** Combined with the above, this bounds a crash
 mid-run to exactly one duplicate rather than the entire run's worth.
+
+**Browse quota.** Every search shares one daily eBay allowance. Each run reads
+what is left (``getRateLimits``) and slows down or pauses before it runs out;
+a 429 stops the run at once and pauses until the reset rather than failing
+every search on every tick. See ``services.browse_quota``.
 """
 
 from __future__ import annotations
@@ -29,8 +34,10 @@ from pathlib import Path
 
 from slack_sdk.errors import SlackApiError
 
+from ..clients.ebay.rate_limits import RateLimit
 from ..clients.search_state import (
     UNCHANGED,
+    QuotaState,
     SearchRunState,
     SearchStateStore,
     open_search_state_store,
@@ -38,6 +45,7 @@ from ..clients.search_state import (
 from ..models.ebay.item_summary import ItemSummary
 from ..models.saved_search import ResolvedSearch, load_searches_file
 from ..models.search_hit import HIT_TYPE_PRICE_DROP, SearchHit, SeenEntry
+from ..services import browse_quota
 from ..settings import get_settings
 from ..transforms.search_filters import (
     aspect_rejection_reason,
@@ -64,6 +72,11 @@ PostFn = Callable[[str, str, str | None, bool, list[dict] | None], str]
 FetchFn = Callable[[ResolvedSearch, int], list[ItemSummary]]
 # item_id -> {aspect name: [values]}
 VerifyFn = Callable[[str], dict[str, list[str]]]
+# () -> the tightest Browse allowance eBay reports, or None if unknown
+QuotaCheckFn = Callable[[], RateLimit | None]
+
+# Wait before the single retry of a transient eBay failure (token call, 5xx).
+TRANSIENT_RETRY_SECONDS = 5.0
 
 
 class SearchRunResult:
@@ -122,6 +135,12 @@ def _default_verify(item_id: str) -> dict[str, list[str]]:
     from ..clients.ebay.client import get_client
 
     return get_client().browse.item_aspects(item_id)
+
+
+def _default_quota_check() -> RateLimit | None:
+    from ..clients.ebay.client import get_client
+
+    return get_client().rate_limits.browse()
 
 
 def _default_post(
@@ -233,6 +252,9 @@ def _verify_aspects(
         try:
             aspects = verify(item.item_id)
         except Exception as exc:  # noqa: BLE001 - any API failure defers, never drops
+            if browse_quota.is_quota_error(exc):
+                # Every remaining check would 429 too; stop the run instead.
+                raise
             logger.warning(
                 "%s: could not verify aspects for %s (%s); leaving it for the next run",
                 search.name,
@@ -759,8 +781,17 @@ def watch_searches(
     fetch: FetchFn | None = None,
     post: PostFn | None = None,
     verify: VerifyFn | None = None,
+    quota_check: QuotaCheckFn | None = None,
     pacing_seconds: float = SLACK_PACING_SECONDS,
+    retry_delay_seconds: float = TRANSIENT_RETRY_SECONDS,
 ) -> list[SearchRunResult]:
+    """Run every due search once.
+
+    ``quota_check`` reads the remaining Browse allowance. It defaults to eBay's
+    ``getRateLimits`` only when ``fetch`` is also the default: an injected
+    fetch is not spending eBay's allowance, so it gets no quota check unless
+    one is injected alongside it.
+    """
     settings = get_settings()
     path = config_path or settings.paths.searches_file
 
@@ -812,6 +843,8 @@ def watch_searches(
         _require_durable_state_in_cloud(settings.paths.searches_state_uri)
     # Local disk, or GCS when paths.searches_state_uri is set (Cloud Run).
     store = store or open_search_state_store(settings)
+    if quota_check is None and fetch is None:
+        quota_check = _default_quota_check
     fetch = fetch or _default_fetch
     post = post or _default_post
     verify = verify or _default_verify
@@ -828,12 +861,14 @@ def watch_searches(
             fetch=fetch,
             post=post,
             verify=verify,
+            quota_check=quota_check,
             force=force,
             dry_run=dry_run,
             only=only,
             reseed=reseed or [],
             flush=flush,
             pacing_seconds=pacing_seconds,
+            retry_delay_seconds=retry_delay_seconds,
         )
 
 
@@ -883,11 +918,28 @@ def _run_locked(
     only: list[str] | None,
     reseed: list[str],
     flush: bool,
+    quota_check: QuotaCheckFn | None = None,
     pacing_seconds: float = SLACK_PACING_SECONDS,
+    retry_delay_seconds: float = TRANSIENT_RETRY_SECONDS,
 ) -> list[SearchRunResult]:
     now = datetime.now(UTC)
     run_id = uuid.uuid4().hex
     state = store.load_state()
+
+    # A quota pause covers every search, so it is checked before anything
+    # else. --force overrides it (a human asked); the scheduler never forces.
+    quota = store.load_quota()
+    resumed_from: datetime | None = None
+    if quota.paused_until is not None:
+        if now < quota.paused_until and not force:
+            logger.info(
+                "Browse quota paused until %s; skipping this tick.",
+                quota.paused_until.isoformat(),
+            )
+            return []
+        resumed_from = quota.paused_at or quota.paused_until
+        if not dry_run:
+            store.save_quota(_cleared(quota))
 
     candidates = [s for s in searches if s.enabled]
     if only:
@@ -930,17 +982,66 @@ def _run_locked(
 
     if not due:
         logger.info("No searches due (%d enabled).", len(candidates))
+        if resumed_from is not None and not dry_run:
+            _post_resumed(post, resumed_from)
         return []
+
+    # Read the allowance only when something will spend it.
+    reading = _read_quota(quota_check)
+    decision = browse_quota.decide(reading)
+    if reading is not None:
+        logger.info(
+            "Browse quota: %d of %d calls left (%s), mode=%s",
+            reading.remaining,
+            reading.limit,
+            reading.resource,
+            decision.mode,
+        )
+        if not dry_run:
+            store.save_quota(_with_reading(store.load_quota(), reading, now))
+    if decision.mode == "pause" and not force:
+        logger.warning("Browse quota nearly used up; pausing before it runs out.")
+        if not dry_run:
+            _pause(
+                store,
+                post,
+                now,
+                reason=f"{reading.remaining} of {reading.limit} calls left" if reading else None,
+                ran=0,
+                waiting=len(due),
+            )
+            store.checkpoint()
+        return []
+    if decision.conserve and not force:
+        stretched = [
+            s
+            for s in due
+            if s.name in set(reseed)
+            or store.is_due(_conserve_interval(s), now, state=state, force=force)
+        ]
+        logger.info(
+            "Browse quota low: conserving (%d of %d due searches run this tick, "
+            "no sweeps, aspect checks capped at %d).",
+            len(stretched),
+            len(due),
+            browse_quota.CONSERVE_VERIFY_BUDGET,
+        )
+        due = stretched
+    conserve = decision.conserve and not force
+
+    fetch = _with_retry(fetch, retry_delay_seconds)
+    verify = _with_retry(verify, retry_delay_seconds)
 
     results: list[SearchRunResult] = []
     failures: list[tuple[str, str]] = []
+    quota_hit: str | None = None
     # scope -> longest retention among the searches sharing it. Compaction is
     # per file, so the most generous prune window has to win: pruning a shared
     # scope with a 30-day search's window would silently discard the history a
     # 90-day sibling still dedups against, and those listings would re-alert.
     prune_days: dict[str, int] = {}
 
-    for search in due:
+    for position, search in enumerate(due):
         run_state = state.get(search.name)
         seeded = run_state is not None and run_state.seeded_at is not None
 
@@ -962,11 +1063,11 @@ def _run_locked(
             # says -- they exist to *suppress* an alert storm over listings that
             # are already old.
             notify_seed = search.notify_on_seed and seed_reason in ("first", "manual")
-            sweep = _sweep_due(search, run_state, now)
+            sweep = _sweep_due(search, run_state, now) and not conserve
             if seed_reason:
                 logger.info("%s: seeding (%s), notify=%s", search.name, seed_reason, notify_seed)
             result = run_one_search(
-                search,
+                _conserve_verify(search) if conserve else search,
                 store=store,
                 run_id=run_id,
                 now=now,
@@ -1005,12 +1106,28 @@ def _run_locked(
                 " (swept)" if result.swept else "",
             )
         except Exception as exc:  # noqa: BLE001 - one search must not kill the run
+            error = browse_quota.describe_error(exc)
+            if browse_quota.is_quota_error(exc):
+                # The allowance is gone for every search, not just this one:
+                # stop here instead of collecting a 429 from each of the rest.
+                logger.warning(
+                    "Search %s hit the Browse quota (%s); stopping the run with %d "
+                    "search(es) still waiting.",
+                    search.name,
+                    error,
+                    len(due) - position,
+                )
+                quota_hit = error
+                if not dry_run:
+                    store.mark(search.name, last_run_at=now, status="quota", error=error)
+                    store.checkpoint()
+                break
             logger.exception("Search %s failed", search.name)
-            failures.append((search.name, str(exc)))
+            failures.append((search.name, error))
             if not dry_run:
                 # Advance last_run_at anyway: a permanently broken search that
                 # retried every tick would burn the Browse quota for nothing.
-                store.mark(search.name, last_run_at=now, status="error", error=str(exc))
+                store.mark(search.name, last_run_at=now, status="error", error=error)
                 store.checkpoint()
 
     # Once per scope, after every search has finished appending to it — a
@@ -1042,7 +1159,151 @@ def _run_locked(
         except Exception:
             logger.warning("Could not post failure summary to Slack", exc_info=True)
 
+    if not dry_run:
+        if quota_hit is not None:
+            _pause(
+                store,
+                post,
+                now,
+                reason=quota_hit,
+                ran=len(results),
+                waiting=len(due) - len(results) - len(failures),
+            )
+            store.checkpoint()
+        elif resumed_from is not None:
+            _post_resumed(post, resumed_from)
+
     return results
+
+
+# ----------------------------------------------------------------------
+# Browse quota
+# ----------------------------------------------------------------------
+def _read_quota(quota_check: QuotaCheckFn | None) -> RateLimit | None:
+    """The allowance reading, or None. Never fatal: without a reading the run
+    goes ahead and the 429 handling is the backstop."""
+    if quota_check is None:
+        return None
+    try:
+        return quota_check()
+    except Exception:  # noqa: BLE001 - a monitoring call must not stop alerts
+        logger.warning("Could not read the Browse quota; running without it", exc_info=True)
+        return None
+
+
+def _with_retry(fn: Callable, delay: float) -> Callable:
+    """``fn`` with one retry after ``delay`` seconds on a transient eBay error
+    (the OAuth token call failing, an eBay 5xx). Anything else is raised as is."""
+
+    def call(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            if not browse_quota.is_transient_error(exc):
+                raise
+            logger.warning(
+                "Transient eBay error (%s); retrying once in %.0fs",
+                browse_quota.describe_error(exc),
+                delay,
+            )
+            if delay > 0:
+                time.sleep(delay)
+            return fn(*args, **kwargs)
+
+    return call
+
+
+def _conserve_interval(search: ResolvedSearch) -> ResolvedSearch:
+    return search.model_copy(
+        update={"interval": search.interval * browse_quota.CONSERVE_INTERVAL_FACTOR}
+    )
+
+
+def _conserve_verify(search: ResolvedSearch) -> ResolvedSearch:
+    budget = min(search.verify_aspects_budget, browse_quota.CONSERVE_VERIFY_BUDGET)
+    return search.model_copy(update={"verify_aspects_budget": budget})
+
+
+def _cleared(quota: QuotaState) -> QuotaState:
+    return QuotaState(
+        checked_at=quota.checked_at,
+        limit=quota.limit,
+        remaining=quota.remaining,
+        reset=quota.reset,
+    )
+
+
+def _with_reading(quota: QuotaState, reading: RateLimit, now: datetime) -> QuotaState:
+    return QuotaState(
+        paused_until=quota.paused_until,
+        paused_at=quota.paused_at,
+        pause_reason=quota.pause_reason,
+        checked_at=now,
+        limit=reading.limit,
+        remaining=reading.remaining,
+        reset=reading.reset,
+    )
+
+
+def _pause(
+    store: SearchStateStore,
+    post: PostFn,
+    now: datetime,
+    *,
+    reason: str | None,
+    ran: int,
+    waiting: int,
+) -> None:
+    """Record a pause until the allowance resets and say so once in Slack."""
+    quota = store.load_quota()
+    reading = (
+        RateLimit(
+            resource="stored",
+            limit=quota.limit or 0,
+            remaining=quota.remaining or 0,
+            reset=quota.reset,
+        )
+        if quota.reset is not None
+        else None
+    )
+    until = browse_quota.next_reset(now, reading)
+    store.save_quota(
+        QuotaState(
+            paused_until=until,
+            paused_at=now,
+            pause_reason=reason,
+            checked_at=quota.checked_at,
+            limit=quota.limit,
+            remaining=quota.remaining,
+            reset=quota.reset,
+        )
+    )
+    logger.warning("Browse quota pause until %s (%s)", until.isoformat(), reason)
+    try:
+        post(
+            _failure_channel(),
+            fmt.format_quota_paused(
+                until=browse_quota.format_pacific(until), reason=reason, ran=ran, waiting=waiting
+            ),
+            None,
+            False,
+            None,
+        )
+    except Exception:
+        logger.warning("Could not post the quota pause to Slack", exc_info=True)
+
+
+def _post_resumed(post: PostFn, paused_from: datetime) -> None:
+    try:
+        post(
+            _failure_channel(),
+            fmt.format_quota_resumed(since=browse_quota.format_pacific(paused_from)),
+            None,
+            False,
+            None,
+        )
+    except Exception:
+        logger.warning("Could not post the quota resume to Slack", exc_info=True)
 
 
 def _sweep_due(search: ResolvedSearch, run_state: SearchRunState | None, now: datetime) -> bool:
