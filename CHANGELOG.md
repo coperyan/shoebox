@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Checklist import from Topps PDFs.** `shoebox checklist-import prepare`
+  parses a Topps checklist + odds PDF (ported from the topps-checklist-to-excel
+  skill, which it also accepts via `--from-xlsx`) into a review workbook holding
+  the master workbook's non-formula Checklist / Parallels columns: subsets
+  title-cased and matched to existing spellings, combo cards merged into one
+  ` / ` row, `RC` / `SP` / `SSP` notes, and print runs estimated from the odds
+  against each subset's 1/1s when every box format agrees. `apply` dry-runs the
+  plan, skips rows already present, and with `--apply` backs up the master and
+  appends through Excel via AppleScript so the VBA, Power Query and calculated
+  columns stay intact. PDF parsing is the optional `checklist` extra
+  (pdfplumber).
+
 - **Saved searches: price-drop alerts.** `price_drop_pct` re-posts a Buy It
   Now listing the search already posted, to `price_drop_channel`, once its
   price is that many percent below the price it was posted at

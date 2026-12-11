@@ -16,6 +16,52 @@ def main() -> None:
     ## Sync Metadata
     sub.add_parser("sync-metadata", help="Load checklist/parallels into GCS & BigQuery")
 
+    ## Checklist import: Topps checklist/odds PDFs -> review workbook -> master workbook
+    p_ci = sub.add_parser(
+        "checklist-import",
+        help="Stage a Topps checklist + odds sheet for the master metadata workbook, then append it",
+    )
+    ci_sub = p_ci.add_subparsers(dest="ci_cmd", required=True)
+    p_ci_prep = ci_sub.add_parser(
+        "prepare", help="Parse the PDFs (or the skill's workbook) into a review workbook"
+    )
+    p_ci_prep.add_argument(
+        "--set-name", required=True, help='Set Name for the master, e.g. "2026 Topps Chrome Update"'
+    )
+    p_ci_prep.add_argument("--checklist", help="Topps checklist PDF")
+    p_ci_prep.add_argument("--odds", help="Topps odds PDF (optional; gives the parallels)")
+    p_ci_prep.add_argument(
+        "--from-xlsx", help="Workbook from the topps-checklist-to-excel skill, instead of PDFs"
+    )
+    p_ci_prep.add_argument(
+        "--overrides", help='JSON {"odds label prefix": "CHECKLIST SET HEADER"} for odds labels'
+    )
+    p_ci_prep.add_argument(
+        "--out", help="Review workbook to write (default exports/checklist_import/<set>.xlsx)"
+    )
+    p_ci_prep.add_argument(
+        "--master", help="Master workbook (default tools/checklist_parallel_metadata.xlsm)"
+    )
+    p_ci_prep.add_argument(
+        "--force", action="store_true", help="Overwrite an existing review workbook"
+    )
+    p_ci_apply = ci_sub.add_parser(
+        "apply", help="Append a reviewed workbook's rows to the master (dry run unless --apply)"
+    )
+    p_ci_apply.add_argument("review", help="Review workbook written by `prepare`")
+    p_ci_apply.add_argument(
+        "--apply", action="store_true", help="Back up the master and write the rows through Excel"
+    )
+    p_ci_apply.add_argument(
+        "--master", help="Master workbook (default tools/checklist_parallel_metadata.xlsm)"
+    )
+    p_ci_apply.add_argument(
+        "--keep-open", action="store_true", help="Leave the master open in Excel afterwards"
+    )
+    p_ci_apply.add_argument(
+        "--sync", action="store_true", help="Run sync-metadata after a successful --apply"
+    )
+
     sub.add_parser("end-oos-listings", help="Ends active listings with no stock available.")
 
     ## Create listing queue from excel
@@ -491,6 +537,42 @@ def main() -> None:
         from shoebox.pipelines.sync_metadata import sync_metadata
 
         sync_metadata()
+        return
+
+    if args.cmd == "checklist-import":
+        from shoebox.pipelines import checklist_import
+
+        if args.ci_cmd == "prepare":
+            if not (args.checklist or args.from_xlsx):
+                parser.error("prepare needs --checklist PDF or --from-xlsx WORKBOOK")
+            if args.from_xlsx and (args.checklist or args.odds):
+                parser.error("--from-xlsx replaces --checklist/--odds; pass one or the other")
+            checklist_import.prepare(
+                set_name=args.set_name,
+                checklist_pdf=args.checklist,
+                odds_pdf=args.odds,
+                skill_xlsx=args.from_xlsx,
+                overrides_path=args.overrides,
+                out=args.out,
+                master_path=args.master,
+                force=args.force,
+            )
+            return
+        from shoebox.utils.excel_mac import ExcelError
+
+        try:
+            checklist_import.apply(
+                args.review,
+                do_apply=args.apply,
+                master_path=args.master,
+                keep_open=args.keep_open,
+            )
+        except ExcelError as e:
+            raise SystemExit(f"Excel: {e}") from None
+        if args.apply and args.sync:
+            from shoebox.pipelines.sync_metadata import sync_metadata
+
+            sync_metadata()
         return
 
     if args.cmd == "create-queue-excel":

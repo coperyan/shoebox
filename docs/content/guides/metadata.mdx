@@ -68,6 +68,52 @@ One row per parallel/variety available for a subset. Authored in the
 | **Parallel ID** | ✅ | via view | Helper ID for lookups/sorting; not buyer-facing. |
 | **Subset ID** | ✅ | via view | Links the parallel to its subset (helper/lookup). |
 
+## Adding a set from Topps PDFs
+
+`shoebox checklist-import` turns the checklist and odds PDFs Topps publishes
+into rows for both sheets, so only review is manual.
+
+1. **Prepare.** `shoebox checklist-import prepare --set-name "<Set Name>"
+   --checklist <checklist.pdf> --odds <odds.pdf>` (or `--from-xlsx` with the
+   workbook the topps-checklist-to-excel skill makes) writes
+   `exports/checklist_import/<Set Name>.xlsx`.
+2. **Review** that workbook:
+   - **Subsets**: one row per subset header in the PDF. Set **Include** to N
+     to skip a whole subset; **Subset Name** and **Subset Type** apply to every
+     card and parallel from that header. Names are title-cased and matched to
+     spellings already in the master.
+   - **Checklist**: Card Number, Player, Team, Note per card. Combo cards are
+     already one row joined with ` / ` (team joined only when different); Note
+     is `RC` from the PDF's Rookie flag plus `SP` / `SSP` for short-print
+     subsets.
+   - **Parallels**: one row per odds-sheet parallel, with the odds per box
+     format. The `Base` row of each insert (the insert itself) is dropped.
+     Labels that only loosely match a subset, duplicates, and labels with no
+     subset come in as Include = N with a Flags note.
+   - **QA**: duplicate / missing card numbers, prefix typos, near-identical
+     player spellings, unmatched odds labels.
+3. **Apply.** `shoebox checklist-import apply <review.xlsx>` prints what would
+   be added; add `--apply` to back up the master and append through Excel, then
+   run `shoebox sync-metadata` (or pass `--sync`).
+
+### Print run estimates
+
+Neither PDF lists print runs, but the odds imply them: within one box format a
+parallel's odds are inversely proportional to its print run, and the
+Superfractor (or a printing plate) is a known 1/1. For example, hobby Green
+1:263 against Superfractor 1:26,206 is about /99. An estimate is filled in only
+when every box format carrying the parallel agrees; shaded cells and the
+**Print Run Basis** column say how each was reached. Left blank for you:
+
+- autograph and relic subsets (not every signer is in every parallel),
+- format-exclusive ladders such as Mega-box X-Fractors or Value-box RayWaves,
+  which have no 1/1 of their own to anchor the scale,
+- colorless names (`Refractor`, `Prism Refractor`) that work out to /199 or
+  more; those are usually unnumbered.
+
+**Prior Set Print Run** shows the value the same parallel had in an earlier year
+of the product, when the master has one.
+
 ## Notes
 
 - "In workbook" = you maintain it in `tools/checklist_parallel_metadata.xlsm`.

@@ -24,6 +24,25 @@ Reads the master workbook `tools/checklist_parallel_metadata.xlsm`
 (`<checklist_dataset>.checklist` / `.parallels`) via GCS staging with
 `WRITE_TRUNCATE` — each run fully replaces the tables.
 
+### `checklist-import prepare` / `apply`
+Adds a new set to the master workbook from the two PDFs Topps publishes.
+
+```bash
+shoebox checklist-import prepare --set-name "2026 Topps Chrome Update" \
+  --checklist Checklist.pdf --odds Odds.pdf      # or --from-xlsx <skill workbook>
+shoebox checklist-import apply exports/checklist_import/2026_Topps_Chrome_Update.xlsx
+shoebox checklist-import apply exports/checklist_import/2026_Topps_Chrome_Update.xlsx --apply
+```
+
+`prepare` writes a review workbook (Subsets / Checklist / Parallels / QA tabs)
+holding the master's non-formula columns, with print runs estimated from the
+odds where they can be cross-checked. `apply` is a dry run that prints the plan;
+`--apply` backs the master up to `tools/backups/` and appends the rows through
+Excel so its macros, Power Query and calculated columns survive. Rows already in
+the master are skipped, so re-running is safe. Parsing PDFs needs the
+`checklist` extra (`pip install -e '.[checklist]'`). See
+[metadata](/guides/metadata#adding-a-set-from-topps-pdfs).
+
 ### `create-queue-excel`
 Reads `data/Inputs (Param).xlsm` (sheet `Inputs`), builds `ListingQueueRow`s
 (rows missing front/back images are dropped; a bare scan number is resolved to
