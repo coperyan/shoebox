@@ -79,7 +79,9 @@ _FINISH_WORDS = {
     "dog", "dogs", "color", "photo", "boxing", "gloves", "fireworks", "umbrella", "foilboard",
     "lunar", "glow", "issue", "diamante", "tipoff", "sandglitter", "victory", "net",
     "pattern", "checkerboard", "storm", "fanfare", "voltage", "propulsion", "lantern",
-    "pumpkin", "pumpkins", "ghost", "ghosts", "skeleton", "skeletons",
+    "pumpkin", "pumpkins", "ghost", "ghosts", "skeleton", "skeletons", "seams",
+    "neon", "burst", "shadow", "etch", "camo", "shattered", "glass", "frozenfractor",
+    "pigskin", "border", "radiating",
 }  # fmt: skip
 
 # Used too loosely by sellers to decide on either way.
@@ -94,6 +96,11 @@ _SYNONYMS = {
     "lanterns": "lantern",
     "olantern": "lantern",
     "olanterns": "lantern",
+    "seam": "seams",
+    "refactor": "refractor",
+    "geo": "geometric",
+    # Chrome's Raywave parallels are sold as "Wave" as often as "Raywave".
+    "wave": "raywave",
 }
 
 # Releases that share a year and a card-number scheme (Series 1's holiday
@@ -110,7 +117,16 @@ _PRODUCT_WORDS = {
     "high",
     "hoops",
     "now",
+    # Flagship's Chrome-stock inserts ("2026 Topps Flagship ... Chrome") aren't
+    # Topps Chrome. Keep "Flagship" in --title-contains when pricing Flagship.
+    "flagship",
 }
+
+# Another card's number written without a "#" ("2016-1", "SE-7", "91cb-20"),
+# but not a season ("2025-26").
+_OTHER_NUMBER = re.compile(
+    r"(?<![a-z0-9])(?!(?:19|20)\d\d-\d\d(?![0-9]))[a-z0-9]{1,6}-\d{1,3}(?![a-z0-9])"
+)
 
 # Team names with a finish word in them, removed before finish words are read.
 _TEAM_NAMES = ["red sox", "white sox", "blue jays", "green bay", "golden state"]
@@ -138,6 +154,7 @@ def tokens(text: str) -> set[str]:
     t = re.sub(r"\bx[\s-]?fractor", "xfractor", t)
     t = re.sub(r"\btip[\s-]?off\b", "tipoff", t)
     t = re.sub(r"\bsand[\s-]?glitter\b", "sandglitter", t)
+    t = re.sub(r"\bray[\s-]?wave\b", "raywave", t)
     # "2026/27" is a season, not a /27 print run.
     t = re.sub(r"\b(20\d\d)/(\d\d)\b", r"\1-\2", t)
     # "Series 1", "Series One" and "S1" are one product word, so Series 1 and
@@ -152,8 +169,16 @@ def tokens(text: str) -> set[str]:
 
 
 def finish(words: set[str]) -> frozenset[str]:
-    """The parallel-naming words in ``words``; print runs count."""
-    return frozenset(w for w in words if w in _FINISH_WORDS or w.startswith("/"))
+    """The parallel-naming words in ``words``; print runs count.
+
+    "Refractor" only tells the plain Refractor from base: every colored Chrome
+    parallel is a refractor, and sellers drop the word as often as not ("Blue
+    Raywave", "Baseball Seams"), so it's ignored next to another parallel word.
+    """
+    out = {w for w in words if w in _FINISH_WORDS or w.startswith("/")}
+    if any(w != "refractor" and not w.startswith("/") for w in out):
+        out.discard("refractor")
+    return frozenset(out)
 
 
 def card_number_pattern(number: str) -> re.Pattern | None:
@@ -339,6 +364,8 @@ class _Card:
         if number_matched:
             pass
         elif self.number and re.search(r"#\s*[a-z0-9]", title.lower()):
+            return "other card"
+        elif self.number and _OTHER_NUMBER.search(title.lower()):
             return "other card"
         elif self.team_card:
             return "other card"
