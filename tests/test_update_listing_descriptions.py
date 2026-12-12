@@ -1,0 +1,203 @@
+"""Putting the current store footer on listings already on eBay."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from shoebox.clients.ebay.trading import TradingClient
+from shoebox.pipelines import update_listing_descriptions as pipeline
+from shoebox.transforms.listing_builder import (
+    offer_body_with_description,
+    replace_store_footer,
+    store_footer_html,
+)
+
+STORE = "My Cards Shop"
+SPECIFICS = "<div>Set: 2026 Topps</div><div>Card #: 7</div><div>Features: Insert"
+
+# The footer as older listings carry it: wrapped in a div, em dashes, and the
+# free-shipping / returns lines that are no longer offered.
+OLD_FOOTER = (
+    '<div style="font-family: Arial; max-width: 760px;">'
+    f"<p>Thanks for visiting <strong>{STORE}</strong> &mdash; 12,000+ cards shipped.</p>"
+    "<ul><li><strong>Free shipping on orders over $20.</strong></li></ul>"
+    "<h3>Condition &amp; returns</h3><ul><li><strong>30-day returns, free.</strong></li></ul>"
+    "<p>Questions? Message me anytime. I usually reply within a few hours.</p>"
+    "</div>"
+)
+
+
+class TestReplaceStoreFooter:
+    def test_swaps_only_the_footer(self):
+        new = replace_store_footer(SPECIFICS + OLD_FOOTER, STORE)
+        assert new == SPECIFICS + store_footer_html(STORE)
+
+    def test_footer_already_current_is_left_alone(self):
+        assert replace_store_footer(SPECIFICS + store_footer_html(STORE), STORE) is None
+
+    def test_same_wording_in_other_html_counts_as_current(self):
+        # Listings edited in Seller Hub carry the same words with &nbsp; and
+        # per-element styles; buyers see no difference, so no revision.
+        pasted = (
+            store_footer_html(STORE)
+            .replace("<strong>", "&nbsp;<strong>")
+            .replace("<p ", '<p class="x" ')
+        )
+        assert replace_store_footer(pasted, STORE) is None
+
+    def test_footer_with_no_card_lines(self):
+        assert replace_store_footer(OLD_FOOTER, STORE) == store_footer_html(STORE)
+
+    def test_no_footer_is_refused(self):
+        with pytest.raises(ValueError, match="no store footer"):
+            replace_store_footer(SPECIFICS, STORE)
+
+    def test_text_after_the_footer_is_refused(self):
+        with pytest.raises(ValueError, match="last thing"):
+            replace_store_footer(OLD_FOOTER + "<p>PSA 10 slab, see photos</p>", STORE)
+
+
+def _offer_raw(**extra) -> dict:
+    return {
+        "sku": "A",
+        "marketplace_id": "EBAY_US",
+        "format": "FIXED_PRICE",
+        "available_quantity": 1,
+        "category_id": "261328",
+        "listing_description": "old",
+        "listing_duration": "GTC",
+        "merchant_location_key": "LOC",
+        "listing_policies": {
+            "fulfillment_policy_id": "F",
+            "payment_policy_id": "P",
+            "return_policy_id": "R",
+        },
+        "store_category_names": ["Baseball Singles/Chicago Cubs", "None"],
+        "pricing_summary": {"price": {"value": "0.99", "currency": "USD"}},
+        **extra,
+    }
+
+
+class TestOfferBodyWithDescription:
+    def test_changes_the_description_and_keeps_the_rest(self):
+        body = offer_body_with_description(_offer_raw(), "new", live_price=4.99)
+        assert body["listingDescription"] == "new"
+        assert body["pricingSummary"]["price"]["value"] == 4.99
+        assert body["storeCategoryNames"] == ["/Baseball Singles/Chicago Cubs"]
+        assert body["listingPolicies"]["fulfillmentPolicyId"] == "F"
+        assert "listingStartDate" not in body
+
+    def test_scheduled_listing_keeps_its_start_date(self):
+        raw = _offer_raw(listing_start_date="2026-12-20T17:00:00.000Z")
+        body = offer_body_with_description(raw, "new", live_price=1.0, scheduled=True)
+        assert body["listingStartDate"] == "2026-12-20T17:00:00.000Z"
+
+    def test_scheduled_listing_without_a_start_date_is_refused(self):
+        with pytest.raises(ValueError, match="listing_start_date"):
+            offer_body_with_description(_offer_raw(), "new", live_price=1.0, scheduled=True)
+
+
+class TestReviseDescription:
+    def _client(self, monkeypatch) -> TradingClient:
+        monkeypatch.setattr(TradingClient, "_authenticate", lambda self: None)
+        client = TradingClient()
+        client.token = "t"
+        return client
+
+    def test_sends_the_description_as_cdata(self, monkeypatch):
+        client = self._client(monkeypatch)
+        sent = {}
+        monkeypatch.setattr(
+            client, "_trading_call", lambda **kw: sent.update(kw) or {"Ack": "Success"}
+        )
+        client.revise_description("123", "<p>a & b</p>")
+        assert sent["call_name"] == "ReviseFixedPriceItem"
+        assert "<![CDATA[<p>a & b</p>]]>" in sent["body"]
+        assert "<ItemID>123</ItemID>" in sent["body"]
+
+    def test_refuses_text_that_would_break_the_cdata(self, monkeypatch):
+        with pytest.raises(ValueError, match="CDATA"):
+            self._client(monkeypatch).revise_description("1", "x]]>y")
+
+
+class _FakeEbay:
+    def __init__(self, *, offers: dict, descriptions: dict):
+        self.updated: list = []
+        self.revised: list = []
+        offers_ = offers
+        updated, revised = self.updated, self.revised
+        self.inventory = SimpleNamespace(
+            find_offer=lambda sku: offers_.get(sku),
+            update_offer=lambda offer_id, body: updated.append((offer_id, body)),
+        )
+        self.trading = SimpleNamespace(
+            get_item_description=lambda item_id: descriptions[item_id],
+            revise_description=lambda item_id, d: revised.append((item_id, d)),
+        )
+
+
+def _offer(description: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        offer_id="O1",
+        listing_description=description,
+        raw=_offer_raw(listing_description=description),
+    )
+
+
+def _listing(item_id: str, sku: str | None, *, scheduled=False, price="2.49") -> dict:
+    return {"item_id": item_id, "sku": sku, "title": "t", "price": price, "scheduled": scheduled}
+
+
+class TestProcess:
+    @pytest.fixture(autouse=True)
+    def _store_name(self, monkeypatch):
+        real = pipeline.replace_store_footer
+        monkeypatch.setattr(pipeline, "replace_store_footer", lambda d: real(d, STORE))
+
+    def test_preview_changes_nothing(self):
+        ebay = _FakeEbay(offers={"A": _offer(SPECIFICS + OLD_FOOTER)}, descriptions={})
+        row = pipeline._process(_listing("1", "A"), ebay_api=ebay, apply=False)
+        assert row["status"] == "would_update"
+        assert ebay.updated == [] and ebay.revised == []
+
+    def test_sku_listing_goes_through_the_offer_with_the_live_price(self):
+        ebay = _FakeEbay(offers={"A": _offer(SPECIFICS + OLD_FOOTER)}, descriptions={})
+        row = pipeline._process(_listing("1", "A"), ebay_api=ebay, apply=True)
+        assert row == {**row, "status": "updated", "route": "inventory"}
+        ((offer_id, body),) = ebay.updated
+        assert offer_id == "O1"
+        assert body["listingDescription"] == SPECIFICS + store_footer_html(STORE)
+        assert body["pricingSummary"]["price"]["value"] == 2.49
+
+    def test_skuless_listing_goes_through_trading(self):
+        ebay = _FakeEbay(offers={}, descriptions={"2": OLD_FOOTER})
+        row = pipeline._process(_listing("2", None), ebay_api=ebay, apply=True)
+        assert row["route"] == "trading" and row["status"] == "updated"
+        assert ebay.revised == [("2", store_footer_html(STORE))]
+
+    def test_sku_with_no_offer_falls_back_to_trading(self):
+        ebay = _FakeEbay(offers={}, descriptions={"3": OLD_FOOTER})
+        row = pipeline._process(_listing("3", "B"), ebay_api=ebay, apply=True)
+        assert row["route"] == "trading"
+
+    def test_current_listing_is_not_revised(self):
+        ebay = _FakeEbay(
+            offers={"A": _offer(SPECIFICS + store_footer_html(STORE))}, descriptions={}
+        )
+        row = pipeline._process(_listing("1", "A"), ebay_api=ebay, apply=True)
+        assert row["status"] == "already_current"
+        assert ebay.updated == []
+
+    def test_unrecognized_description_is_skipped(self):
+        ebay = _FakeEbay(offers={}, descriptions={"4": "<p>hand written</p>"})
+        row = pipeline._process(_listing("4", None), ebay_api=ebay, apply=True)
+        assert row["status"] == "skipped_unrecognized"
+        assert ebay.revised == []
+
+    def test_missing_live_price_fails_rather_than_reverting(self):
+        ebay = _FakeEbay(offers={"A": _offer(SPECIFICS + OLD_FOOTER)}, descriptions={})
+        with pytest.raises(ValueError, match="live price"):
+            pipeline._process(_listing("1", "A", price=None), ebay_api=ebay, apply=True)
+        assert ebay.updated == []

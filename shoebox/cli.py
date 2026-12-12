@@ -331,6 +331,19 @@ def main() -> None:
         "--apply", action="store_true", help="Create them (default: preview only)"
     )
 
+    # Put the current store footer on live and scheduled listings
+    p_desc = sub.add_parser(
+        "update-listing-descriptions",
+        help="Replace the store footer on live and scheduled listings with the current one",
+    )
+    p_desc.add_argument("--apply", action="store_true", help="Revise on eBay (default: preview)")
+    p_desc.add_argument(
+        "--limit", type=int, default=None, help="Stop after this many listings are revised"
+    )
+    p_desc.add_argument(
+        "--item-id", dest="item_ids", action="append", help="Only this listing (repeatable)"
+    )
+
     # Move live listings into their planned store categories
     p_assign = sub.add_parser(
         "assign-store-categories",
@@ -712,6 +725,12 @@ def main() -> None:
             apply=args.apply,
             limit=args.limit,
         )
+        return
+
+    if args.cmd == "update-listing-descriptions":
+        from shoebox.pipelines.update_listing_descriptions import update_listing_descriptions
+
+        update_listing_descriptions(apply=args.apply, limit=args.limit, item_ids=args.item_ids)
         return
 
     if args.cmd == "slack-bot":

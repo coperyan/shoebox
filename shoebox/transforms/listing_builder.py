@@ -1,6 +1,7 @@
 import ast
 import re
 from datetime import UTC, datetime, timedelta
+from html import unescape
 from typing import Any
 
 from shoebox.models.ebay.inventory_item import InventoryItem
@@ -93,6 +94,56 @@ def store_footer_html(store_name: str | None = None) -> str:
     return minify_html(_STORE_FOOTER_TEMPLATE.format(store_name=store_name))
 
 
+# First words of every version of the footer -- where it starts in a live
+# description, whatever HTML it was authored in.
+_FOOTER_OPENING = "Thanks for visiting"
+# Wrapper the earlier footers sat in, directly ahead of the opening <p>.
+_FOOTER_WRAPPER_RE = re.compile(r"<div\b[^>]*>\s*$", re.IGNORECASE)
+
+
+def _visible_text(html: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", html.replace("&nbsp;", " "))
+    return re.sub(r"\s+", " ", unescape(text)).strip()
+
+
+def replace_store_footer(description: str, store_name: str | None = None) -> str | None:
+    """Swap the store footer on a live description for the current one.
+
+    Everything ahead of the footer -- the card's Set / Card # / Player lines --
+    is kept byte for byte. Returns ``None`` when the footer already reads the
+    same as the current one (only the wording matters, not how its HTML was
+    authored), so a listing is only revised when a buyer would see a change.
+
+    Raises ``ValueError`` when the description has no recognizable footer, or
+    has buyer-visible text after it: those are hand-edited listings, and a
+    blind replace could drop something written on purpose.
+    """
+    footer = store_footer_html(store_name)
+    start = description.find(_FOOTER_OPENING)
+    if start < 0:
+        raise ValueError("no store footer found in the description")
+
+    # Back up to the tag holding the opening line, then over a wrapper <div>.
+    cut = description.rfind("<", 0, start)
+    if cut < 0:
+        cut = start
+    wrapper = _FOOTER_WRAPPER_RE.search(description[:cut])
+    if wrapper:
+        cut = wrapper.start()
+
+    old_footer = description[cut:]
+    current_text = _visible_text(footer)
+    if _visible_text(old_footer) == current_text:
+        return None
+
+    closing = "I usually reply within a few hours."
+    end = old_footer.rfind(closing)
+    if end < 0 or _visible_text(old_footer[end + len(closing) :]):
+        raise ValueError("the footer is not the last thing in the description")
+
+    return description[:cut] + footer
+
+
 def fit_inventory_description(html: str) -> str:
     """Guard an Inventory API description against eBay's 4000-char cap.
 
@@ -130,7 +181,7 @@ def build_item_specifics(
     if team:
         specifics += f"<div>Team: {team}</div>"
     if features:
-        specifics += f"<div>Features: {', '.join(features)}"
+        specifics += f"<div>Features: {', '.join(features)}</div>"
     return specifics
 
 
@@ -661,7 +712,11 @@ def rebuild_offer_body(
 
 
 def offer_body_with_store_categories(
-    existing_offer: dict, categories: list[str], *, live_price: float | None = None
+    existing_offer: dict,
+    categories: list[str] | None,
+    *,
+    live_price: float | None = None,
+    listing_description: str | None = None,
 ) -> dict:
     """Rebuild an offer payload changing only which store categories it sits in.
 
@@ -678,6 +733,10 @@ def offer_body_with_store_categories(
     offer, so a PUT that trusts it silently reverts the listing to the stale
     value -- 25 listings went back to the app's $0.99 default that way. The
     live price comes from GetMyeBaySelling / GetItem.
+
+    ``categories=None`` keeps the offer's current store categories, and
+    ``listing_description`` replaces the description; the description update
+    (see :func:`offer_body_with_description`) uses both.
     """
     policies = existing_offer.get("listing_policies") or {}
     pricing = existing_offer.get("pricing_summary") or {}
@@ -700,14 +759,22 @@ def offer_body_with_store_categories(
         "format": existing_offer.get("format") or "FIXED_PRICE",
         "availableQuantity": existing_offer.get("available_quantity"),
         "categoryId": existing_offer.get("category_id"),
-        "listingDescription": existing_offer.get("listing_description"),
+        "listingDescription": (
+            existing_offer.get("listing_description")
+            if listing_description is None
+            else listing_description
+        ),
         "listingDuration": existing_offer.get("listing_duration") or "GTC",
         "merchantLocationKey": (
             existing_offer.get("merchant_location_key")
             or get_settings().store.merchant_location_key
         ),
         "listingPolicies": listing_policies,
-        "storeCategoryNames": list(categories),
+        "storeCategoryNames": (
+            live_store_category_names(existing_offer.get("store_category_names") or [])
+            if categories is None
+            else list(categories)
+        ),
         "pricingSummary": {
             "price": {
                 "value": price.get("value"),
@@ -716,6 +783,37 @@ def offer_body_with_store_categories(
         },
     }
     return {k: v for k, v in body.items() if v is not None}
+
+
+def offer_body_with_description(
+    existing_offer: dict,
+    listing_description: str,
+    *,
+    live_price: float | None = None,
+    scheduled: bool = False,
+) -> dict:
+    """Rebuild an offer payload changing only its ``listingDescription``.
+
+    Same full-PUT rules as :func:`offer_body_with_store_categories`: everything
+    else is carried across as eBay returned it, and ``live_price`` must be
+    passed so a Seller Hub reprice is not reverted.
+
+    ``scheduled`` carries the offer's ``listingStartDate`` across, so a listing
+    that has not started yet keeps its slot instead of going live on the PUT.
+    """
+    body = offer_body_with_store_categories(
+        existing_offer, None, live_price=live_price, listing_description=listing_description
+    )
+    if existing_offer.get("secondary_category_id"):
+        body["secondaryCategoryId"] = existing_offer["secondary_category_id"]
+    if scheduled:
+        start = existing_offer.get("listing_start_date")
+        if not start:
+            raise ValueError(
+                f"sku={existing_offer.get('sku')}: scheduled offer has no listing_start_date"
+            )
+        body["listingStartDate"] = start
+    return body
 
 
 def build_draft(
