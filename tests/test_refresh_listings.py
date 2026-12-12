@@ -500,15 +500,20 @@ def _et(text):
 
 
 class TestScheduleSlots:
+    # Explicit starts are refused once they're in the past, so pin the clock.
+    NOW = _et("2026-12-01 12:00")
+
     def _take(self, n, **kw):
         return [t.astimezone(ET).strftime("%m-%d %H:%M") for t in islice(schedule_slots(**kw), n)]
 
     def test_hourly_slots_skip_the_quiet_hours(self):
-        slots = self._take(5, every_minutes=60, start=datetime(2026, 12, 4, 23, 0))
+        slots = self._take(5, every_minutes=60, start=datetime(2026, 12, 4, 23, 0), now=self.NOW)
         assert slots == ["12-04 23:00", "12-05 00:00", "12-05 06:00", "12-05 07:00", "12-05 08:00"]
 
     def test_slots_are_utc(self):
-        first = next(schedule_slots(every_minutes=60, start=datetime(2026, 12, 5, 9, 0)))
+        first = next(
+            schedule_slots(every_minutes=60, start=datetime(2026, 12, 5, 9, 0), now=self.NOW)
+        )
         assert first.tzinfo == UTC and first.hour == 14  # 9am EST
 
     def test_default_start_is_the_next_hour_with_some_lead(self):
@@ -520,18 +525,28 @@ class TestScheduleSlots:
         assert self._take(1, every_minutes=60, now=_et("2026-12-05 00:50")) == ["12-05 06:00"]
 
     def test_no_quiet_hours(self):
-        slots = self._take(3, every_minutes=60, quiet=None, start=datetime(2026, 12, 5, 0, 0))
+        slots = self._take(
+            3, every_minutes=60, quiet=None, start=datetime(2026, 12, 5, 0, 0), now=self.NOW
+        )
         assert slots == ["12-05 00:00", "12-05 01:00", "12-05 02:00"]
 
     def test_quiet_hours_may_wrap_midnight(self):
-        slots = self._take(3, every_minutes=60, quiet=(23, 7), start=datetime(2026, 12, 4, 22, 0))
+        slots = self._take(
+            3, every_minutes=60, quiet=(23, 7), start=datetime(2026, 12, 4, 22, 0), now=self.NOW
+        )
         assert slots == ["12-04 22:00", "12-05 07:00", "12-05 08:00"]
 
     def test_daylight_saving_change_keeps_even_spacing(self):
         # 2027-03-14 2:00 EST -> 3:00 EDT; quiet hours off to watch the jump.
         slots = list(
             islice(
-                schedule_slots(every_minutes=60, quiet=None, start=datetime(2027, 3, 14, 0, 0)), 4
+                schedule_slots(
+                    every_minutes=60,
+                    quiet=None,
+                    start=datetime(2027, 3, 14, 0, 0),
+                    now=self.NOW,
+                ),
+                4,
             )
         )
         gaps = {(b - a).total_seconds() for a, b in zip(slots, slots[1:], strict=False)}
