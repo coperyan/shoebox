@@ -25,56 +25,53 @@ _CONDITION_DESCRIPTORS = {
 }
 
 # Store description footer appended to every listing. `{store_name}` is filled
-# from settings.store.name at build time (see store_footer_html).
+# from settings.store.name at build time (see store_footer_html). Keep each
+# text run on one line: minify_html drops newlines without leaving a space.
+# Shared font/color sit on the wrapper div so the footer stays well under the
+# 4000-char cap on multi-variation (Complete Your Set) descriptions.
 _STORE_FOOTER_TEMPLATE = """
-<div style="font-family: Arial, Helvetica, sans-serif; font-size: 15px; line-height: 1.55; color: #1a1a1a; max-width: 760px;">
- 
+<div style="font-family: Arial, Helvetica, sans-serif; font-size: 15px; color: #1a1a1a;">
   <p style="margin: 0 0 16px;">
-    Thanks for visiting <strong>{store_name}</strong> &mdash; 12,000+ cards shipped, 100% positive feedback.
-    Every card is scanned front and back, so what you see is exactly what ships.
+    Thanks for visiting <strong>{store_name}</strong> -- 12,000+ cards shipped, 100% positive feedback. Every card is scanned front and back, so what you see is exactly what ships.
   </p>
- 
-  <h3 style="margin: 22px 0 8px; font-size: 16px;">Flat shipping &mdash; buy as many cards as you want</h3>
+
+  <h3 style="margin: 22px 0 8px; font-size: 16px;">Flat shipping -- buy as many cards as you want</h3>
   <ul style="margin: 0 0 16px; padding-left: 20px;">
-    <li><strong>Shipping starts at $0.78 and barely moves.</strong> Add more cards for just $0.30 each &mdash; your cart shows the real total up front, with nothing to refund after the fact. <em>Add everything to your cart and check out once</em> so the combined rate applies.</li>
-    <li><strong>Free shipping on orders over $20.</strong> Higher-value cards ship free, fully tracked and insured.</li>
+    <li><strong>Shipping starts at $0.78 and barely moves.</strong> Add more cards for just $0.30 each -- your cart shows the real total up front, with nothing to refund after the fact. <em>Add everything to your cart and check out once</em> so the combined rate applies.</li>
     <li><strong>Orders ship same day</strong> when placed by 5:00 PM Pacific, Monday through Saturday.</li>
-    <li><strong>International buyers welcome</strong> via eBay International Shipping &mdash; duties and delivery handled by eBay, tracked end to end.</li>
+    <li><strong>International buyers welcome</strong> via eBay International Shipping -- duties and delivery handled by eBay, tracked end to end.</li>
   </ul>
- 
+
   <h3 style="margin: 22px 0 8px; font-size: 16px;">How your cards are packed</h3>
   <ul style="margin: 0 0 16px; padding-left: 20px;">
-    <li><strong>Orders under $20:</strong> penny sleeve &rarr; card saver &rarr; team bag &rarr; protective envelope, shipped via eBay Standard Envelope with tracking.</li>
-    <li><strong>Orders over $20 (ships free):</strong> penny sleeve &rarr; top loader &rarr; team bag &rarr; secured between two ding defenders &rarr; bubble mailer, shipped USPS Ground Advantage with full tracking and insurance.</li>
+    <li><strong>Orders under $20:</strong> penny sleeve -&gt; card saver -&gt; team bag -&gt; protective envelope, shipped via eBay Standard Envelope with tracking.</li>
+    <li><strong>Orders over $20:</strong> penny sleeve -&gt; top loader -&gt; team bag -&gt; secured between two ding defenders -&gt; bubble mailer, shipped USPS Ground Advantage with full tracking and insurance.</li>
   </ul>
   <p style="margin: 0 0 16px; font-size: 14px; color: #444;">
-    A note on envelope tracking: scans sometimes update a day or two behind the actual delivery. This is normal for
-    letter mail and your card is on its way. If anything looks off, message me and I'll sort it out.
+    <i>A note on envelope tracking: scans sometimes update a day or two behind the actual delivery. This is normal for letter mail and your card is on its way. If anything looks off, message me and I'll sort it out.</i>
   </p>
- 
-  <h3 style="margin: 22px 0 8px; font-size: 16px;">Condition &amp; returns</h3>
+
+  <h3 style="margin: 22px 0 8px; font-size: 16px;">Condition</h3>
   <ul style="margin: 0 0 16px; padding-left: 20px;">
-    <li><strong>30-day returns, free.</strong> If a card isn't what you expected, tell me and I'll make it right &mdash; no hassle, no restocking fee.</li>
+    <li>If a card isn't what you expected, tell me and I'll make it right -- no hassle.</li>
     <li>Cards are in the condition shown in the scans. Any notable flaw is called out in the listing; if I haven't mentioned one, the scan is the full story.</li>
     <li><strong>Want a closer look before you buy?</strong> Message me and I'll send additional images or closeups of any corner, edge, or surface. Happy to do it.</li>
   </ul>
- 
+
   <h3 style="margin: 22px 0 8px; font-size: 16px;">Building a set? Buying in bulk?</h3>
   <ul style="margin: 0 0 16px; padding-left: 20px;">
-    <li>I run <strong>Complete Your Set</strong> listings for most modern Topps and Bowman releases &mdash; pick exactly the numbers you still need, with volume discounts as your order grows.</li>
+    <li>I run <strong>Complete Your Set</strong> listings for most modern Topps and Bowman releases -- pick exactly the numbers you still need, with volume discounts as your order grows.</li>
     <li><strong>Bulk deals:</strong> message me. I've put together plenty of 50+ card deals and I'll land on a price that works for both of us.</li>
-    <li>Looking for a specific player, team, or parallel that isn't listed? Ask &mdash; there's a good chance it's in the box and not yet scanned.</li>
+    <li>Looking for a specific player, team, or parallel that isn't listed? Ask -- there's a good chance it's in the box and not yet scanned.</li>
   </ul>
- 
+
   <div style="margin: 24px 0 8px; padding: 14px 16px; background: #f5f5f5; border-left: 3px solid #333;">
-    <strong>Follow {store_name}</strong> to get first look at new listings &mdash; I add cards several times a week,
-    and set-completion inventory moves quickly. Hit "Save Seller" at the top of this page.
+    <strong>Follow {store_name}</strong> to get first look at new listings -- I add cards several times a week, and set-completion inventory moves quickly. Hit "Save Seller" at the top of this page.
   </div>
- 
+
   <p style="margin: 16px 0 0; font-size: 14px; color: #444;">
-    Questions, offers, or you just want to talk ball &mdash; message me anytime. I usually reply within a few hours.
+    Questions, offers, or you just want to talk ball -- message me anytime. I usually reply within a few hours.
   </p>
- 
 </div>
 """
 

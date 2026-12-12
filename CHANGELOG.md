@@ -129,6 +129,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Listing store footer matches the current store terms.** Drops the free
+  shipping over $20 and 30-day free returns lines, renames "Condition &
+  returns" to "Condition", and italicizes the envelope tracking note. Also
+  fixes words running together where a sentence wrapped in the template
+  ("feedback.Every card"), since `minify_html` drops newlines without a space.
 - **Saved searches: `max_total_price` works on auctions.** An auction's
   search result carries its price only as `current_bid_price`, so every
   auction used to fail the check as "price unknown".
