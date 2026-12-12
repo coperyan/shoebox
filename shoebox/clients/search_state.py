@@ -17,6 +17,7 @@ Layout under ``<exports_dir>/jsonl/searches/``::
     search_state.json          per-search last_run_at / seeded_at / status
     <scope>_seen.jsonl         append-only SeenEntry log, last line wins
     search_hits_append.jsonl   shared buffer -> one GCS object + one BQ load
+    quota_state.json           Browse quota pause + last getRateLimits reading
     .lock                      advisory guard against overlapping scheduled runs
 
 **Scope vs search name.** Run state is per *search* — intervals and seeding are
@@ -50,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 STATE_FILENAME = "search_state.json"
 HITS_APPEND_FILENAME = "search_hits_append.jsonl"
+QUOTA_FILENAME = "quota_state.json"
 LOCK_FILENAME = ".lock"
 
 BQ_TABLE = "search_hits"
@@ -161,6 +163,55 @@ class SearchRunState:
         )
 
 
+@dataclass(frozen=True)
+class QuotaState:
+    """Run-wide Browse quota bookkeeping, shared by every search.
+
+    ``paused_until`` is set when eBay's daily Browse allowance runs out (or
+    nearly does): runs before it skip without calling eBay, and the first run
+    after it posts a one-line "resumed" note. The reading fields hold the last
+    ``getRateLimits`` answer, kept so a 429 can be paused until eBay's own
+    reset time rather than a guess.
+    """
+
+    paused_until: datetime | None = None
+    paused_at: datetime | None = None
+    pause_reason: str | None = None
+    checked_at: datetime | None = None
+    limit: int | None = None
+    remaining: int | None = None
+    reset: datetime | None = None
+
+    def to_json(self) -> dict:
+        return {
+            "paused_until": _iso(self.paused_until),
+            "paused_at": _iso(self.paused_at),
+            "pause_reason": self.pause_reason,
+            "checked_at": _iso(self.checked_at),
+            "limit": self.limit,
+            "remaining": self.remaining,
+            "reset": _iso(self.reset),
+        }
+
+    @classmethod
+    def from_json(cls, raw: dict) -> QuotaState:
+        def _opt_int(value: object) -> int | None:
+            try:
+                return int(value)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return None
+
+        return cls(
+            paused_until=_parse_dt(raw.get("paused_until")),
+            paused_at=_parse_dt(raw.get("paused_at")),
+            pause_reason=raw.get("pause_reason"),
+            checked_at=_parse_dt(raw.get("checked_at")),
+            limit=_opt_int(raw.get("limit")),
+            remaining=_opt_int(raw.get("remaining")),
+            reset=_parse_dt(raw.get("reset")),
+        )
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
@@ -206,6 +257,7 @@ class SearchStateStore:
 
         self.state_path = self.base_dir / STATE_FILENAME
         self.hits_path = self.base_dir / HITS_APPEND_FILENAME
+        self.quota_path = self.base_dir / QUOTA_FILENAME
         self.lock_path = self.base_dir / LOCK_FILENAME
 
     # ------------------------------------------------------------------
@@ -298,6 +350,26 @@ class SearchStateStore:
             last_sweep_at=previous.last_sweep_at if swept_at is UNCHANGED else swept_at,
         )
         self.save_state(state)
+
+    def load_quota(self) -> QuotaState:
+        """The Browse quota state; an empty one if missing or unreadable.
+
+        Unreadable is not fatal for the same reason as ``load_state``: the
+        worst case is one run that calls eBay and finds out the hard way.
+        """
+        if not self.quota_path.exists():
+            return QuotaState()
+        try:
+            raw = json.loads(self.quota_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            logger.warning("Unreadable %s; treating the Browse quota as unknown", self.quota_path)
+            return QuotaState()
+        return QuotaState.from_json(raw) if isinstance(raw, dict) else QuotaState()
+
+    def save_quota(self, quota: QuotaState) -> None:
+        tmp = self.quota_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(quota.to_json(), indent=2, sort_keys=True), encoding="utf-8")
+        tmp.replace(self.quota_path)
 
     def cache_was_lost(self, name: str, scope: str) -> bool:
         """True when a search believes it is seeded but its cache is gone.

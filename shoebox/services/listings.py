@@ -113,7 +113,7 @@ class ListingService:
         existing_ad_id: str | None = None,
         campaign_id: str | None = None,
         promote_listing: bool = False,
-        promote_rate: int = 7,
+        promote_rate: float = 7,
     ) -> dict[str, Any]:
         """
         Relist flow: replace inventory item, replace offer, publish.
@@ -160,7 +160,7 @@ class ListingService:
         offer_body: dict[str, Any],
         existing_ad_id: str | None = None,
         campaign_id: str | None = None,
-        promote_rate: int = 7,
+        promote_rate: float = 7,
         settle_seconds: float = 5,
     ) -> dict[str, Any]:
         """
@@ -205,7 +205,7 @@ class ListingService:
         inventory_item_body: dict[str, Any],
         offer_body: dict[str, Any],
         campaign_id: str | None = None,
-        promote_rate: int = 7,
+        promote_rate: float = 7,
     ) -> dict[str, Any]:
         """
         Second half of :meth:`refresh_listing`: upsert the item, create (or
