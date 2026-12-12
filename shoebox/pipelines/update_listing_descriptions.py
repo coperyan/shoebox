@@ -26,6 +26,14 @@ Two routes, as for retitling and recategorizing:
 - **Complete Your Set** (SKU is an item group key): the description lives on
   the inventory item group, so getInventoryItemGroup / createOrReplace.
 - **No SKU, or no offer**: Trading ``GetItem`` / ``ReviseFixedPriceItem``.
+
+**Known gap.** On the inventory route the check reads the *offer*, not the
+live listing. When updateOffer fails to reach the listing -- e.g. 25016 on a
+listing that went live from a schedule set outside the Inventory API -- eBay
+can still keep the new description on the offer, so a re-run reports that
+listing ``already_current`` while buyers see the old footer. Treat a
+``failed`` row as not done until the live page (Trading ``GetItem`` or Browse)
+says otherwise.
 """
 
 from __future__ import annotations
