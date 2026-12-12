@@ -31,3 +31,12 @@ dropdowns through Power Query, but plain `.xlsx` works for the sync itself.
 > `tools/checklist_parallel_metadata.xlsm` and `tools/inputs.xlsm` are
 > gitignored — keep your real data local. Only the `*.sample.xlsx` template is
 > tracked.
+
+## Adding a new set
+
+`shoebox checklist-import prepare` / `apply` builds the rows for a new set from
+Topps's checklist + odds PDFs and appends them through Excel (never openpyxl,
+which would strip the workbook's VBA and Power Query). `apply` backs the
+workbook up to `tools/backups/` first. See
+[docs/content/guides/metadata.mdx](../docs/content/guides/metadata.mdx#adding-a-set-from-topps-pdfs).
+

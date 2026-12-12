@@ -45,6 +45,9 @@ dev = [
   "httpx",
   "types-PyYAML",
 ]
+checklist = [
+    "pdfplumber>=0.11.11",
+]
 
 [project.scripts]
 shoebox = "shoebox.cli:main"
