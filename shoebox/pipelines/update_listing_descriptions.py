@@ -23,6 +23,8 @@ Two routes, as for retitling and recategorizing:
   price and, for a scheduled listing, the live start time (both from
   GetMyeBaySelling; the offer's own copies go stale). A scheduled listing
   starting within 10 minutes is left for the next run.
+- **Complete Your Set** (SKU is an item group key): the description lives on
+  the inventory item group, so getInventoryItemGroup / createOrReplace.
 - **No SKU, or no offer**: Trading ``GetItem`` / ``ReviseFixedPriceItem``.
 """
 
@@ -40,6 +42,7 @@ from shoebox.clients.ebay.client import EbayClient
 from shoebox.clients.ebay.errors import TradingQuotaExceeded
 from shoebox.settings import get_settings
 from shoebox.transforms.listing_builder import (
+    item_group_body_with_description,
     offer_body_with_description,
     replace_store_footer,
 )
@@ -52,6 +55,11 @@ REPORT_NAME = "update_listing_descriptions_{stamp}.csv"
 # A scheduled listing this close to starting is left for the next run: by the
 # time the PUT lands its start time may have passed, which eBay rejects.
 _START_MARGIN = timedelta(minutes=10)
+
+# Inventory item group keys (Complete Your Set listings) -- see
+# variation_listing_builder.build_group_key. GetMyeBaySelling reports the
+# group key as the listing's SKU, and Trading refuses to revise these.
+_GROUP_PREFIX = "GRP-"
 
 
 def _live_listings(ebay_api: EbayClient) -> list[dict[str, Any]]:
@@ -81,8 +89,14 @@ def _process(listing: dict[str, Any], *, ebay_api: EbayClient, apply: bool) -> d
         "error": "",
     }
 
-    offer = ebay_api.inventory.find_offer(sku) if sku else None
-    if offer is not None:
+    offer = None
+    group = None
+    if sku.startswith(_GROUP_PREFIX):
+        # A Complete Your Set listing: the description is on the item group.
+        group = ebay_api.inventory.get_inventory_item_group(sku)
+        row["route"] = "item_group"
+        current = group.get("description") or ""
+    elif sku and (offer := ebay_api.inventory.find_offer(sku)) is not None:
         row["route"] = "inventory"
         current = offer.listing_description or ""
     else:
@@ -107,7 +121,11 @@ def _process(listing: dict[str, Any], *, ebay_api: EbayClient, apply: bool) -> d
     if not apply:
         return {**row, "status": "would_update"}
 
-    if offer is not None:
+    if group is not None:
+        ebay_api.inventory.upsert_inventory_item_group(
+            sku, item_group_body_with_description(group, new)
+        )
+    elif offer is not None:
         live_price = _price(listing)
         if live_price is None:
             raise ValueError("no live price from GetMyeBaySelling for this listing")

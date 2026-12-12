@@ -812,6 +812,41 @@ def offer_body_with_description(
     return body
 
 
+def item_group_body_with_description(existing_group: dict, description: str) -> dict:
+    """Rebuild an inventory item group payload changing only its description.
+
+    createOrReplaceInventoryItemGroup is a full PUT, so the group goes back
+    exactly as eBay returned it (title, aspects, images, variant SKUs,
+    variesBy) with the new description, held to eBay's 4000-char cap.
+    """
+    g = existing_group
+    varies_by = g.get("varies_by") or {}
+    aspects = g.get("aspects")
+    if isinstance(aspects, str):
+        # ebay_rest hands aspects back as a Python repr, as for inventory items.
+        aspects = ast.literal_eval(aspects)
+    body: dict[str, Any] = {
+        "title": g.get("title"),
+        "subtitle": g.get("subtitle"),
+        "description": fit_inventory_description(description),
+        # Aspect names are eBay's own ("Card Condition"), not snake_case keys.
+        "aspects": aspects,
+        "imageUrls": g.get("image_urls"),
+        "videoIds": g.get("video_ids"),
+        # Spelled out: a generic camelCase gives "variantSkus", which eBay
+        # ignores -- and a group PUT without its variants guts the listing.
+        "variantSKUs": g.get("variant_skus"),
+        "variesBy": {
+            "aspectsImageVariesBy": varies_by.get("aspects_image_varies_by"),
+            "specifications": varies_by.get("specifications"),
+        },
+    }
+    body["variesBy"] = {k: v for k, v in body["variesBy"].items() if v}
+    if not body["variantSKUs"] or not body["variesBy"].get("specifications"):
+        raise ValueError("item group came back without its variants; refusing to PUT it")
+    return {k: v for k, v in body.items() if v not in (None, [], {})}
+
+
 def build_draft(
     *, row: ListingQueueRow, image_urls: list[str], sku: str, schedule: bool = False
 ) -> EbayListingDraft:

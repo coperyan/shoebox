@@ -139,6 +139,10 @@ class InventoryClient:
         """
         self.api.sell_inventory_delete_inventory_item(sku=sku)
 
+    def get_inventory_item_group(self, group_key: str) -> dict[str, Any]:
+        """getInventoryItemGroup: the parent record of a multi-variation listing (snake_case)."""
+        return self.api.sell_inventory_get_inventory_item_group(inventory_item_group_key=group_key)
+
     def upsert_inventory_item_group(self, group_key: str, body: dict[str, Any]) -> Any:
         """createOrReplaceInventoryItemGroup for a multi-variation listing. Retries 25001."""
         return self._call_with_retry(

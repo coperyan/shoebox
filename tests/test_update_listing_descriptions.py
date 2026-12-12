@@ -10,6 +10,7 @@ import pytest
 from shoebox.clients.ebay.trading import TradingClient
 from shoebox.pipelines import update_listing_descriptions as pipeline
 from shoebox.transforms.listing_builder import (
+    item_group_body_with_description,
     offer_body_with_description,
     replace_store_footer,
     store_footer_html,
@@ -127,14 +128,17 @@ class TestReviseDescription:
 
 
 class _FakeEbay:
-    def __init__(self, *, offers: dict, descriptions: dict):
+    def __init__(self, *, offers: dict, descriptions: dict, groups: dict | None = None):
         self.updated: list = []
         self.revised: list = []
-        offers_ = offers
-        updated, revised = self.updated, self.revised
+        self.groups_put: list = []
+        offers_, groups_ = offers, groups or {}
+        updated, revised, groups_put = self.updated, self.revised, self.groups_put
         self.inventory = SimpleNamespace(
             find_offer=lambda sku: offers_.get(sku),
             update_offer=lambda offer_id, body: updated.append((offer_id, body)),
+            get_inventory_item_group=lambda key: groups_[key],
+            upsert_inventory_item_group=lambda key, body: groups_put.append((key, body)),
         )
         self.trading = SimpleNamespace(
             get_item_description=lambda item_id: descriptions[item_id],
@@ -232,3 +236,68 @@ class TestProcess:
         )
         assert row["status"] == "skipped_starting_soon"
         assert ebay.updated == []
+
+    def test_complete_your_set_listing_goes_through_its_item_group(self):
+        group = {
+            "inventory_item_group_key": "GRP-ABC",
+            "title": "2026 Topps #1-350 You Pick",
+            "description": "<div>Set: 2026 Topps</div>" + OLD_FOOTER,
+            "variant_skus": ["S1", "S2"],
+            "image_urls": ["https://i.ebayimg.com/a.jpg"],
+            "varies_by": {"specifications": [{"name": "Card", "values": ["#1", "#2"]}]},
+        }
+        ebay = _FakeEbay(offers={}, descriptions={}, groups={"GRP-ABC": group})
+        row = pipeline._process(_listing("9", "GRP-ABC"), ebay_api=ebay, apply=True)
+        assert row["route"] == "item_group" and row["status"] == "updated"
+        ((key, body),) = ebay.groups_put
+        assert key == "GRP-ABC"
+        assert body["description"] == "<div>Set: 2026 Topps</div>" + store_footer_html(STORE)
+        assert body["variantSKUs"] == ["S1", "S2"]
+        assert body["variesBy"]["specifications"][0]["values"] == ["#1", "#2"]
+        assert "inventoryItemGroupKey" not in body
+        assert ebay.revised == []
+
+
+class TestItemGroupBody:
+    def test_description_over_the_cap_is_refused(self):
+        with pytest.raises(ValueError, match="4000"):
+            item_group_body_with_description(_group(), "x" * 4001)
+
+    def test_aspects_given_as_a_repr_string_are_parsed(self):
+        # ebay_rest returns them that way on a live group.
+        raw = {**_group(), "aspects": "{'Card Condition': ['Near mint or better']}"}
+        body = item_group_body_with_description(raw, "d")
+        assert body["aspects"] == {"Card Condition": ["Near mint or better"]}
+
+    def test_group_without_variants_is_refused(self):
+        with pytest.raises(ValueError, match="variants"):
+            item_group_body_with_description({**_group(), "variant_skus": []}, "d")
+
+    def test_round_trip_keeps_the_group(self):
+        body = item_group_body_with_description(_group(), "d")
+        assert body == {
+            "title": "t",
+            "description": "d",
+            "aspects": {"Card Condition": ["Near mint or better"]},
+            "imageUrls": ["https://i.ebayimg.com/a.jpg"],
+            "variantSKUs": ["S1"],
+            "variesBy": {
+                "aspectsImageVariesBy": ["Card"],
+                "specifications": [{"name": "Card", "values": ["#1"]}],
+            },
+        }
+
+
+def _group() -> dict:
+    return {
+        "inventory_item_group_key": "GRP-ABC",
+        "title": "t",
+        "description": "old",
+        "aspects": {"Card Condition": ["Near mint or better"]},
+        "image_urls": ["https://i.ebayimg.com/a.jpg"],
+        "variant_skus": ["S1"],
+        "varies_by": {
+            "aspects_image_varies_by": ["Card"],
+            "specifications": [{"name": "Card", "values": ["#1"]}],
+        },
+    }
