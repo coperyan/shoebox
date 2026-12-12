@@ -1045,6 +1045,75 @@ class TradingClient:
             "title": title,
         }
 
+    def get_item_description(
+        self,
+        item_id: str,
+        *,
+        site_id: str = "0",  # 0 = US
+        compatibility_level: str = "1259",
+    ) -> str:
+        """The listing's description HTML exactly as eBay stores it (GetItem)."""
+        body = f"""<?xml version="1.0" encoding="utf-8"?>
+                <GetItemRequest xmlns="{EBAY_NS}">
+                <RequesterCredentials>
+                    <eBayAuthToken>{self.token}</eBayAuthToken>
+                </RequesterCredentials>
+                <ItemID>{item_id}</ItemID>
+                <DetailLevel>ReturnAll</DetailLevel>
+                <OutputSelector>Item.Description</OutputSelector>
+                </GetItemRequest>"""
+        payload = self._trading_call(
+            call_name="GetItem",
+            body=body,
+            site_id=site_id,
+            compatibility_level=compatibility_level,
+        )
+        item = payload.get("Item")
+        if not isinstance(item, dict):
+            raise RuntimeError("GetItem response missing Item node")
+        return item.get("Description") or ""
+
+    def revise_description(
+        self,
+        item_id: str,
+        description: str,
+        *,
+        site_id: str = "0",  # 0 = US
+        compatibility_level: str = "1259",
+    ) -> dict[str, Any]:
+        """
+        Replace a fixed-price listing's description via Trading `ReviseFixedPriceItem`.
+
+        The path for listings with no SKU; eBay rejects Trading revisions on
+        Inventory-API listings, whose description lives on the offer instead.
+        """
+        if not description or not description.strip():
+            raise ValueError("description must be non-empty")
+        if "]]>" in description:
+            raise ValueError("description cannot contain ']]>' (it is sent as CDATA)")
+
+        body = f"""<?xml version="1.0" encoding="utf-8"?>
+                <ReviseFixedPriceItemRequest xmlns="{EBAY_NS}">
+                <RequesterCredentials>
+                    <eBayAuthToken>{self.token}</eBayAuthToken>
+                </RequesterCredentials>
+                <ErrorLanguage>en_US</ErrorLanguage>
+                <WarningLevel>High</WarningLevel>
+                <Item>
+                    <ItemID>{item_id}</ItemID>
+                    <Description><![CDATA[{description}]]></Description>
+                    <DescriptionReviseMode>Replace</DescriptionReviseMode>
+                </Item>
+                </ReviseFixedPriceItemRequest>"""
+
+        payload = self._trading_call(
+            call_name="ReviseFixedPriceItem",
+            body=body,
+            site_id=site_id,
+            compatibility_level=compatibility_level,
+        )
+        return {"ack": payload.get("Ack", "Success"), "item_id": payload.get("ItemID", item_id)}
+
     def revise_price(
         self,
         item_id: str,

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`update-listing-descriptions`.** Puts the current store footer on every
+  active and scheduled listing. Only the footer is swapped (the card's Set /
+  Card # / Player lines are kept as they are on eBay), and a listing whose
+  footer already reads the same is skipped. SKU listings go through the offer
+  (`updateOffer`, carrying the live price and a scheduled listing's start
+  date); listings without one through Trading `ReviseFixedPriceItem`.
+  Descriptions with no recognizable footer, or text after it, are reported
+  rather than guessed at. Preview by default; `--apply`, `--limit`,
+  `--item-id`. Writes a report CSV to the exports dir.
 - **Saved searches: Browse quota awareness.** Each `watch-searches` run with
   something due reads the remaining Browse allowance from eBay's
   `getRateLimits` (new `EbayClient.rate_limits`) and stores it in
@@ -129,6 +138,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Listing store footer matches the current store terms.** Drops the free
+  shipping over $20 and 30-day free returns lines, renames "Condition &
+  returns" to "Condition", and italicizes the envelope tracking note. Also
+  fixes words running together where a sentence wrapped in the template
+  ("feedback.Every card"), since `minify_html` drops newlines without a space.
+  New listings also close the `Features:` line's `<div>`, which the footer
+  used to end up nested inside.
 - **Saved searches: `max_total_price` works on auctions.** An auction's
   search result carries its price only as `current_bid_price`, so every
   auction used to fail the check as "price unknown".

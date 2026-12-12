@@ -1,6 +1,7 @@
 import ast
 import re
 from datetime import UTC, datetime, timedelta
+from html import unescape
 from typing import Any
 
 from shoebox.models.ebay.inventory_item import InventoryItem
@@ -25,56 +26,53 @@ _CONDITION_DESCRIPTORS = {
 }
 
 # Store description footer appended to every listing. `{store_name}` is filled
-# from settings.store.name at build time (see store_footer_html).
+# from settings.store.name at build time (see store_footer_html). Keep each
+# text run on one line: minify_html drops newlines without leaving a space.
+# Shared font/color sit on the wrapper div so the footer stays well under the
+# 4000-char cap on multi-variation (Complete Your Set) descriptions.
 _STORE_FOOTER_TEMPLATE = """
-<div style="font-family: Arial, Helvetica, sans-serif; font-size: 15px; line-height: 1.55; color: #1a1a1a; max-width: 760px;">
- 
+<div style="font-family: Arial, Helvetica, sans-serif; font-size: 15px; color: #1a1a1a;">
   <p style="margin: 0 0 16px;">
-    Thanks for visiting <strong>{store_name}</strong> &mdash; 12,000+ cards shipped, 100% positive feedback.
-    Every card is scanned front and back, so what you see is exactly what ships.
+    Thanks for visiting <strong>{store_name}</strong> -- 12,000+ cards shipped, 100% positive feedback. Every card is scanned front and back, so what you see is exactly what ships.
   </p>
- 
-  <h3 style="margin: 22px 0 8px; font-size: 16px;">Flat shipping &mdash; buy as many cards as you want</h3>
+
+  <h3 style="margin: 22px 0 8px; font-size: 16px;">Flat shipping -- buy as many cards as you want</h3>
   <ul style="margin: 0 0 16px; padding-left: 20px;">
-    <li><strong>Shipping starts at $0.78 and barely moves.</strong> Add more cards for just $0.30 each &mdash; your cart shows the real total up front, with nothing to refund after the fact. <em>Add everything to your cart and check out once</em> so the combined rate applies.</li>
-    <li><strong>Free shipping on orders over $20.</strong> Higher-value cards ship free, fully tracked and insured.</li>
+    <li><strong>Shipping starts at $0.78 and barely moves.</strong> Add more cards for just $0.30 each -- your cart shows the real total up front, with nothing to refund after the fact. <em>Add everything to your cart and check out once</em> so the combined rate applies.</li>
     <li><strong>Orders ship same day</strong> when placed by 5:00 PM Pacific, Monday through Saturday.</li>
-    <li><strong>International buyers welcome</strong> via eBay International Shipping &mdash; duties and delivery handled by eBay, tracked end to end.</li>
+    <li><strong>International buyers welcome</strong> via eBay International Shipping -- duties and delivery handled by eBay, tracked end to end.</li>
   </ul>
- 
+
   <h3 style="margin: 22px 0 8px; font-size: 16px;">How your cards are packed</h3>
   <ul style="margin: 0 0 16px; padding-left: 20px;">
-    <li><strong>Orders under $20:</strong> penny sleeve &rarr; card saver &rarr; team bag &rarr; protective envelope, shipped via eBay Standard Envelope with tracking.</li>
-    <li><strong>Orders over $20 (ships free):</strong> penny sleeve &rarr; top loader &rarr; team bag &rarr; secured between two ding defenders &rarr; bubble mailer, shipped USPS Ground Advantage with full tracking and insurance.</li>
+    <li><strong>Orders under $20:</strong> penny sleeve -&gt; card saver -&gt; team bag -&gt; protective envelope, shipped via eBay Standard Envelope with tracking.</li>
+    <li><strong>Orders over $20:</strong> penny sleeve -&gt; top loader -&gt; team bag -&gt; secured between two ding defenders -&gt; bubble mailer, shipped USPS Ground Advantage with full tracking and insurance.</li>
   </ul>
   <p style="margin: 0 0 16px; font-size: 14px; color: #444;">
-    A note on envelope tracking: scans sometimes update a day or two behind the actual delivery. This is normal for
-    letter mail and your card is on its way. If anything looks off, message me and I'll sort it out.
+    <i>A note on envelope tracking: scans sometimes update a day or two behind the actual delivery. This is normal for letter mail and your card is on its way. If anything looks off, message me and I'll sort it out.</i>
   </p>
- 
-  <h3 style="margin: 22px 0 8px; font-size: 16px;">Condition &amp; returns</h3>
+
+  <h3 style="margin: 22px 0 8px; font-size: 16px;">Condition</h3>
   <ul style="margin: 0 0 16px; padding-left: 20px;">
-    <li><strong>30-day returns, free.</strong> If a card isn't what you expected, tell me and I'll make it right &mdash; no hassle, no restocking fee.</li>
+    <li>If a card isn't what you expected, tell me and I'll make it right -- no hassle.</li>
     <li>Cards are in the condition shown in the scans. Any notable flaw is called out in the listing; if I haven't mentioned one, the scan is the full story.</li>
     <li><strong>Want a closer look before you buy?</strong> Message me and I'll send additional images or closeups of any corner, edge, or surface. Happy to do it.</li>
   </ul>
- 
+
   <h3 style="margin: 22px 0 8px; font-size: 16px;">Building a set? Buying in bulk?</h3>
   <ul style="margin: 0 0 16px; padding-left: 20px;">
-    <li>I run <strong>Complete Your Set</strong> listings for most modern Topps and Bowman releases &mdash; pick exactly the numbers you still need, with volume discounts as your order grows.</li>
+    <li>I run <strong>Complete Your Set</strong> listings for most modern Topps and Bowman releases -- pick exactly the numbers you still need, with volume discounts as your order grows.</li>
     <li><strong>Bulk deals:</strong> message me. I've put together plenty of 50+ card deals and I'll land on a price that works for both of us.</li>
-    <li>Looking for a specific player, team, or parallel that isn't listed? Ask &mdash; there's a good chance it's in the box and not yet scanned.</li>
+    <li>Looking for a specific player, team, or parallel that isn't listed? Ask -- there's a good chance it's in the box and not yet scanned.</li>
   </ul>
- 
+
   <div style="margin: 24px 0 8px; padding: 14px 16px; background: #f5f5f5; border-left: 3px solid #333;">
-    <strong>Follow {store_name}</strong> to get first look at new listings &mdash; I add cards several times a week,
-    and set-completion inventory moves quickly. Hit "Save Seller" at the top of this page.
+    <strong>Follow {store_name}</strong> to get first look at new listings -- I add cards several times a week, and set-completion inventory moves quickly. Hit "Save Seller" at the top of this page.
   </div>
- 
+
   <p style="margin: 16px 0 0; font-size: 14px; color: #444;">
-    Questions, offers, or you just want to talk ball &mdash; message me anytime. I usually reply within a few hours.
+    Questions, offers, or you just want to talk ball -- message me anytime. I usually reply within a few hours.
   </p>
- 
 </div>
 """
 
@@ -94,6 +92,54 @@ def store_footer_html(store_name: str | None = None) -> str:
     if store_name is None:
         store_name = get_settings().store.name
     return minify_html(_STORE_FOOTER_TEMPLATE.format(store_name=store_name))
+
+
+# First words of every version of the footer -- where it starts in a live
+# description, whatever HTML it was authored in.
+_FOOTER_OPENING = "Thanks for visiting"
+# Wrapper the earlier footers sat in, directly ahead of the opening <p>.
+_FOOTER_WRAPPER_RE = re.compile(r"<div\b[^>]*>\s*$", re.IGNORECASE)
+
+
+def _visible_text(html: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", html.replace("&nbsp;", " "))
+    return re.sub(r"\s+", " ", unescape(text)).strip()
+
+
+def replace_store_footer(description: str, store_name: str | None = None) -> str | None:
+    """Swap the store footer on a live description for the current one.
+
+    Everything ahead of the footer -- the card's Set / Card # / Player lines --
+    is kept byte for byte. Returns ``None`` when the footer already reads the
+    same as the current one (only the wording matters, not how its HTML was
+    authored), so a listing is only revised when a buyer would see a change.
+
+    Raises ``ValueError`` when the description has no recognizable footer, or
+    has buyer-visible text after it: those are hand-edited listings, and a
+    blind replace could drop something written on purpose.
+    """
+    footer = store_footer_html(store_name)
+    start = description.find(_FOOTER_OPENING)
+    if start < 0:
+        raise ValueError("no store footer found in the description")
+
+    # Back up to the tag holding the opening line, then over a wrapper <div>.
+    cut = description.rfind("<", 0, start)
+    if cut < 0:
+        cut = start
+    wrapper = _FOOTER_WRAPPER_RE.search(description[:cut])
+    if wrapper:
+        cut = wrapper.start()
+
+    old_footer = description[cut:]
+    current_text = _visible_text(footer)
+    if _visible_text(old_footer) == current_text:
+        return None
+
+    if not _visible_text(old_footer).endswith("I usually reply within a few hours."):
+        raise ValueError("the footer is not the last thing in the description")
+
+    return description[:cut] + footer
 
 
 def fit_inventory_description(html: str) -> str:
@@ -133,7 +179,7 @@ def build_item_specifics(
     if team:
         specifics += f"<div>Team: {team}</div>"
     if features:
-        specifics += f"<div>Features: {', '.join(features)}"
+        specifics += f"<div>Features: {', '.join(features)}</div>"
     return specifics
 
 
@@ -664,7 +710,11 @@ def rebuild_offer_body(
 
 
 def offer_body_with_store_categories(
-    existing_offer: dict, categories: list[str], *, live_price: float | None = None
+    existing_offer: dict,
+    categories: list[str] | None,
+    *,
+    live_price: float | None = None,
+    listing_description: str | None = None,
 ) -> dict:
     """Rebuild an offer payload changing only which store categories it sits in.
 
@@ -681,6 +731,10 @@ def offer_body_with_store_categories(
     offer, so a PUT that trusts it silently reverts the listing to the stale
     value -- 25 listings went back to the app's $0.99 default that way. The
     live price comes from GetMyeBaySelling / GetItem.
+
+    ``categories=None`` keeps the offer's current store categories, and
+    ``listing_description`` replaces the description; the description update
+    (see :func:`offer_body_with_description`) uses both.
     """
     policies = existing_offer.get("listing_policies") or {}
     pricing = existing_offer.get("pricing_summary") or {}
@@ -703,14 +757,22 @@ def offer_body_with_store_categories(
         "format": existing_offer.get("format") or "FIXED_PRICE",
         "availableQuantity": existing_offer.get("available_quantity"),
         "categoryId": existing_offer.get("category_id"),
-        "listingDescription": existing_offer.get("listing_description"),
+        "listingDescription": (
+            existing_offer.get("listing_description")
+            if listing_description is None
+            else listing_description
+        ),
         "listingDuration": existing_offer.get("listing_duration") or "GTC",
         "merchantLocationKey": (
             existing_offer.get("merchant_location_key")
             or get_settings().store.merchant_location_key
         ),
         "listingPolicies": listing_policies,
-        "storeCategoryNames": list(categories),
+        "storeCategoryNames": (
+            live_store_category_names(existing_offer.get("store_category_names") or [])
+            if categories is None
+            else list(categories)
+        ),
         "pricingSummary": {
             "price": {
                 "value": price.get("value"),
@@ -719,6 +781,70 @@ def offer_body_with_store_categories(
         },
     }
     return {k: v for k, v in body.items() if v is not None}
+
+
+def offer_body_with_description(
+    existing_offer: dict,
+    listing_description: str,
+    *,
+    live_price: float | None = None,
+    listing_start_date: str | None = None,
+) -> dict:
+    """Rebuild an offer payload changing only its ``listingDescription``.
+
+    Same full-PUT rules as :func:`offer_body_with_store_categories`: everything
+    else is carried across as eBay returned it, and ``live_price`` must be
+    passed so a Seller Hub reprice is not reverted.
+
+    For a listing that has not started yet pass ``listing_start_date``, the
+    live start time from GetMyeBaySelling, so it keeps its slot. Not the
+    offer's own ``listing_start_date``: like its price, that goes stale when a
+    listing is rescheduled outside the Inventory API, and sending it back moves
+    the listing.
+    """
+    body = offer_body_with_store_categories(
+        existing_offer, None, live_price=live_price, listing_description=listing_description
+    )
+    if existing_offer.get("secondary_category_id"):
+        body["secondaryCategoryId"] = existing_offer["secondary_category_id"]
+    if listing_start_date:
+        body["listingStartDate"] = listing_start_date
+    return body
+
+
+def item_group_body_with_description(existing_group: dict, description: str) -> dict:
+    """Rebuild an inventory item group payload changing only its description.
+
+    createOrReplaceInventoryItemGroup is a full PUT, so the group goes back
+    exactly as eBay returned it (title, aspects, images, variant SKUs,
+    variesBy) with the new description, held to eBay's 4000-char cap.
+    """
+    g = existing_group
+    varies_by = g.get("varies_by") or {}
+    aspects = g.get("aspects")
+    if isinstance(aspects, str):
+        # ebay_rest hands aspects back as a Python repr, as for inventory items.
+        aspects = ast.literal_eval(aspects)
+    body: dict[str, Any] = {
+        "title": g.get("title"),
+        "subtitle": g.get("subtitle"),
+        "description": fit_inventory_description(description),
+        # Aspect names are eBay's own ("Card Condition"), not snake_case keys.
+        "aspects": aspects,
+        "imageUrls": g.get("image_urls"),
+        "videoIds": g.get("video_ids"),
+        # Spelled out: a generic camelCase gives "variantSkus", which eBay
+        # ignores -- and a group PUT without its variants guts the listing.
+        "variantSKUs": g.get("variant_skus"),
+        "variesBy": {
+            "aspectsImageVariesBy": varies_by.get("aspects_image_varies_by"),
+            "specifications": varies_by.get("specifications"),
+        },
+    }
+    body["variesBy"] = {k: v for k, v in body["variesBy"].items() if v}
+    if not body["variantSKUs"] or not body["variesBy"].get("specifications"):
+        raise ValueError("item group came back without its variants; refusing to PUT it")
+    return {k: v for k, v in body.items() if v not in (None, [], {})}
 
 
 def build_draft(

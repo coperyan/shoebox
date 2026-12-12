@@ -71,6 +71,26 @@ class TestStoreFooter:
         # The footer name must come from config, not a baked-in default.
         assert "Your Store Name" not in store_footer_html("My Cards Shop")
 
+    def test_minify_keeps_spaces_between_sentences(self):
+        # minify_html drops newlines with no space, so a wrapped sentence in
+        # the template would render as "feedback.Every card".
+        html = store_footer_html("My Cards Shop")
+        assert "feedback. Every card" in html
+        assert "normal for letter mail" in html
+        assert "a week, and set-completion" in html
+
+    def test_no_free_shipping_or_returns_promises(self):
+        html = store_footer_html("My Cards Shop")
+        assert "Free shipping" not in html
+        assert "ships free" not in html
+        assert "30-day returns" not in html
+        assert "restocking" not in html
+
+    def test_fits_a_variation_description_with_room_to_spare(self):
+        # Complete Your Set group descriptions carry the footer under eBay's
+        # 4000-char cap, with the set header in front of it.
+        assert len(store_footer_html("My Cards Shop")) < MAX_INVENTORY_DESCRIPTION_LEN - 300
+
 
 class TestOfferPayload:
     def test_pulls_store_values_from_config(self):
