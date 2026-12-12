@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -89,14 +90,17 @@ class TestOfferBodyWithDescription:
         assert body["listingPolicies"]["fulfillmentPolicyId"] == "F"
         assert "listingStartDate" not in body
 
-    def test_scheduled_listing_keeps_its_start_date(self):
-        raw = _offer_raw(listing_start_date="2026-12-20T17:00:00.000Z")
-        body = offer_body_with_description(raw, "new", live_price=1.0, scheduled=True)
-        assert body["listingStartDate"] == "2026-12-20T17:00:00.000Z"
+    def test_scheduled_listing_keeps_its_live_start_time(self):
+        # The offer's own start date is stale; the live one is what's sent.
+        raw = _offer_raw(listing_start_date="2026-12-30T13:55:28.000Z")
+        body = offer_body_with_description(
+            raw, "new", live_price=1.0, listing_start_date="2026-12-13T16:45:00.000Z"
+        )
+        assert body["listingStartDate"] == "2026-12-13T16:45:00.000Z"
 
-    def test_scheduled_listing_without_a_start_date_is_refused(self):
-        with pytest.raises(ValueError, match="listing_start_date"):
-            offer_body_with_description(_offer_raw(), "new", live_price=1.0, scheduled=True)
+    def test_live_listing_sends_no_start_date(self):
+        raw = _offer_raw(listing_start_date="2026-12-30T13:55:28.000Z")
+        assert "listingStartDate" not in offer_body_with_description(raw, "new", live_price=1.0)
 
 
 class TestReviseDescription:
@@ -146,8 +150,17 @@ def _offer(description: str) -> SimpleNamespace:
     )
 
 
-def _listing(item_id: str, sku: str | None, *, scheduled=False, price="2.49") -> dict:
-    return {"item_id": item_id, "sku": sku, "title": "t", "price": price, "scheduled": scheduled}
+def _listing(
+    item_id: str, sku: str | None, *, scheduled=False, price="2.49", start_time=None
+) -> dict:
+    return {
+        "item_id": item_id,
+        "sku": sku,
+        "title": "t",
+        "price": price,
+        "scheduled": scheduled,
+        "start_time": start_time,
+    }
 
 
 class TestProcess:
@@ -200,4 +213,22 @@ class TestProcess:
         ebay = _FakeEbay(offers={"A": _offer(SPECIFICS + OLD_FOOTER)}, descriptions={})
         with pytest.raises(ValueError, match="live price"):
             pipeline._process(_listing("1", "A", price=None), ebay_api=ebay, apply=True)
+        assert ebay.updated == []
+
+    def test_scheduled_listing_sends_its_live_start_time(self):
+        start = (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        ebay = _FakeEbay(offers={"A": _offer(SPECIFICS + OLD_FOOTER)}, descriptions={})
+        pipeline._process(
+            _listing("1", "A", scheduled=True, start_time=start), ebay_api=ebay, apply=True
+        )
+        ((_, body),) = ebay.updated
+        assert body["listingStartDate"] == start
+
+    def test_scheduled_listing_about_to_start_is_left_for_later(self):
+        start = (datetime.now(UTC) + timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        ebay = _FakeEbay(offers={"A": _offer(SPECIFICS + OLD_FOOTER)}, descriptions={})
+        row = pipeline._process(
+            _listing("1", "A", scheduled=True, start_time=start), ebay_api=ebay, apply=True
+        )
+        assert row["status"] == "skipped_starting_soon"
         assert ebay.updated == []

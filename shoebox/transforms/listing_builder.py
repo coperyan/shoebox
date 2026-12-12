@@ -136,9 +136,7 @@ def replace_store_footer(description: str, store_name: str | None = None) -> str
     if _visible_text(old_footer) == current_text:
         return None
 
-    closing = "I usually reply within a few hours."
-    end = old_footer.rfind(closing)
-    if end < 0 or _visible_text(old_footer[end + len(closing) :]):
+    if not _visible_text(old_footer).endswith("I usually reply within a few hours."):
         raise ValueError("the footer is not the last thing in the description")
 
     return description[:cut] + footer
@@ -790,7 +788,7 @@ def offer_body_with_description(
     listing_description: str,
     *,
     live_price: float | None = None,
-    scheduled: bool = False,
+    listing_start_date: str | None = None,
 ) -> dict:
     """Rebuild an offer payload changing only its ``listingDescription``.
 
@@ -798,21 +796,19 @@ def offer_body_with_description(
     else is carried across as eBay returned it, and ``live_price`` must be
     passed so a Seller Hub reprice is not reverted.
 
-    ``scheduled`` carries the offer's ``listingStartDate`` across, so a listing
-    that has not started yet keeps its slot instead of going live on the PUT.
+    For a listing that has not started yet pass ``listing_start_date``, the
+    live start time from GetMyeBaySelling, so it keeps its slot. Not the
+    offer's own ``listing_start_date``: like its price, that goes stale when a
+    listing is rescheduled outside the Inventory API, and sending it back moves
+    the listing.
     """
     body = offer_body_with_store_categories(
         existing_offer, None, live_price=live_price, listing_description=listing_description
     )
     if existing_offer.get("secondary_category_id"):
         body["secondaryCategoryId"] = existing_offer["secondary_category_id"]
-    if scheduled:
-        start = existing_offer.get("listing_start_date")
-        if not start:
-            raise ValueError(
-                f"sku={existing_offer.get('sku')}: scheduled offer has no listing_start_date"
-            )
-        body["listingStartDate"] = start
+    if listing_start_date:
+        body["listingStartDate"] = listing_start_date
     return body
 
 

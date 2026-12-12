@@ -20,7 +20,9 @@ Two routes, as for retitling and recategorizing:
 
 - **SKU with a live offer** (Sell Inventory API): the description lives on the
   offer, so this is a getOffers / updateOffer round-trip that carries the live
-  price (GetMyeBaySelling) and, for a scheduled listing, its start date.
+  price and, for a scheduled listing, the live start time (both from
+  GetMyeBaySelling; the offer's own copies go stale). A scheduled listing
+  starting within 10 minutes is left for the next run.
 - **No SKU, or no offer**: Trading ``GetItem`` / ``ReviseFixedPriceItem``.
 """
 
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 import argparse
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,10 @@ from shoebox.utils.logging_setup import setup_logging
 logger = logging.getLogger(__name__)
 
 REPORT_NAME = "update_listing_descriptions_{stamp}.csv"
+
+# A scheduled listing this close to starting is left for the next run: by the
+# time the PUT lands its start time may have passed, which eBay rejects.
+_START_MARGIN = timedelta(minutes=10)
 
 
 def _live_listings(ebay_api: EbayClient) -> list[dict[str, Any]]:
@@ -83,6 +89,15 @@ def _process(listing: dict[str, Any], *, ebay_api: EbayClient, apply: bool) -> d
         row["route"] = "trading"
         current = ebay_api.trading.get_item_description(item_id)
 
+    start_date = None
+    if listing["scheduled"]:
+        start_date = listing.get("start_time")
+        if not start_date:
+            return {**row, "status": "failed", "error": "scheduled listing has no start time"}
+        starts = datetime.fromisoformat(str(start_date).replace("Z", "+00:00"))
+        if starts - datetime.now(UTC) < _START_MARGIN:
+            return {**row, "status": "skipped_starting_soon"}
+
     try:
         new = replace_store_footer(current)
     except ValueError as e:
@@ -97,7 +112,7 @@ def _process(listing: dict[str, Any], *, ebay_api: EbayClient, apply: bool) -> d
         if live_price is None:
             raise ValueError("no live price from GetMyeBaySelling for this listing")
         body = offer_body_with_description(
-            offer.raw, new, live_price=live_price, scheduled=listing["scheduled"]
+            offer.raw, new, live_price=live_price, listing_start_date=start_date
         )
         ebay_api.inventory.update_offer(offer.offer_id, body)
     else:
